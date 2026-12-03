@@ -86,8 +86,8 @@ vrMin   = input.float(1.1, "Volatility regime: min ratio (0 = off)", minval = 0,
 vrMax   = input.float(99, "Volatility regime: max ratio (99 = off)", minval = 0, step = 0.05, group = grpF)
 vrDays  = input.int(14, "Regime: day-range average length (days)", minval = 1, group = grpF)
 vrLong  = input.int(100, "Regime: baseline length (days)", minval = 5, group = grpF)
-vrSrc   = input.string("Intraday day session", "Regime: range source", options = ["Intraday day session", "Daily bars"], group = grpF,
-     tooltip = "Intraday day session = exactly what the backtest used (09:30-18:00 range, needs ~25 days of chart history to start). Daily bars = uses the full-session daily candles via request.security, so it works even with short 5-minute history. Results are very close.")
+vrSrc   = input.string("Auto", "Regime: range source", options = ["Auto", "Intraday day session", "Daily bars"], group = grpF,
+     tooltip = "Ratio = average 09:30-18:00 range of the last 14 days / its 100-day average. Intraday day session = exactly what the backtest used; it needs about 24 completed sessions of 5-minute history before it switches on. Daily bars = full-session daily candles via request.security, ready on the first bar. Auto = intraday once it is ready, daily bars until then, so the strategy also trades when TradingView loads only a few weeks of 5-minute bars.")
 
 grpD    = "7) Display"
 showLv  = input.bool(true, "Plot key levels", group = grpD)
@@ -167,7 +167,7 @@ f_vrD() =>
     vD   = rngD / ta.sma(rngD, vrLong)
     vD[1]
 vrDaily = request.security(syminfo.tickerid, "D", f_vrD(), lookahead = barmerge.lookahead_on)
-vrUse = vrSrc == "Daily bars" ? vrDaily : vr
+vrUse = vrSrc == "Daily bars" ? vrDaily : vrSrc == "Intraday day session" ? vr : na(vr) ? vrDaily : vr
 vrOK = (vrMin <= 0 and vrMax >= 99) or (not na(vrUse) and vrUse >= vrMin and vrUse <= vrMax)
 
 // ═══════════════════════════ HELPERS ═══════════════════════════

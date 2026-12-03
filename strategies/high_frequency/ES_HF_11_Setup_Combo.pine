@@ -49,8 +49,8 @@ atrLen  = input.int(14, "ATR length", minval = 1, group = grpG)
 emaLen  = input.int(600, "Trend EMA length (bars; 600 on 5m ~ 50 EMA on 1h)", minval = 2, group = grpG)
 vrDays  = input.int(14, "Regime: day-range average length (days)", minval = 1, group = grpG)
 vrLong  = input.int(100, "Regime: baseline length (days)", minval = 5, group = grpG)
-vrSrc   = input.string("Intraday day session", "Regime: range source", options = ["Intraday day session", "Daily bars"], group = grpG,
-     tooltip = "Ratio = average 09:30-18:00 range of the last 14 days / its 100-day average. Intraday = exactly what the backtest used (needs about 4 months of 5-minute history before it switches on). Daily bars = full-session daily candles via request.security, works with short history. Results are close.")
+vrSrc   = input.string("Auto", "Regime: range source", options = ["Auto", "Intraday day session", "Daily bars"], group = grpG,
+     tooltip = "Ratio = average 09:30-18:00 range of the last 14 days / its 100-day average. Intraday day session = exactly what the backtest used; it needs about 24 completed sessions of 5-minute history before it switches on. Daily bars = full-session daily candles via request.security, ready on the first bar. Auto = intraday once it is ready, daily bars until then, so the strategy also trades when TradingView loads only a few weeks of 5-minute bars.")
 showLv  = input.bool(true, "Plot key levels", group = grpG)
 showTbl = input.bool(true, "Show results table", group = grpG)
 tblPos  = input.string("Top Right", "Table position", options = ["Top Right", "Top Left", "Top Center", "Middle Right", "Middle Left", "Bottom Right", "Bottom Left", "Bottom Center"], group = grpG)
@@ -501,7 +501,7 @@ f_vrD() =>
     vD   = rngD / ta.sma(rngD, vrLong)
     vD[1]
 vrDaily = request.security(syminfo.tickerid, "D", f_vrD(), lookahead = barmerge.lookahead_on)
-vrUse = vrSrc == "Daily bars" ? vrDaily : vr
+vrUse = vrSrc == "Daily bars" ? vrDaily : vrSrc == "Intraday day session" ? vr : na(vr) ? vrDaily : vr
 
 // ═══════════════════════════ HELPERS ═══════════════════════════
 atr     = ta.atr(atrLen)

@@ -131,7 +131,7 @@ The filter only lets trades through when the ratio is at or above the setting (1
 Without it, most of these setups are roughly break-even.
 With it, they trade 6-11 times a year each, so the equity curves move in steps (2018, 2020, 2022 and 2025 were big years) and sit flat during quiet stretches.
 Set `Volatility regime: min ratio` to 0 to switch it off.
-There is also a "Daily bars" option for the ratio. It uses daily candles through `request.security`, so it works even when TradingView loads only a little 5-minute history. Its results were very close to the intraday version.
+The ratio the backtest used is built from 5-minute bars and needs about 24 completed sessions before it switches on. When TradingView loads only a few weeks of 5-minute bars that never happens, so the default source is **Auto**: it uses the same ratio from daily candles (through `request.security`) until the intraday one is ready, then switches to the intraday one. With enough history, Auto gives exactly the backtest results. "Daily bars" and "Intraday day session" can also be picked on their own.
 
 ### How robust is it?
 
@@ -325,8 +325,8 @@ On the unseen months 4 of 10 made money and together they lost **-$12,450** (1 c
 ### Using the combos in TradingView
 
 1. Paste a file from `strategies/high_frequency/` into the Pine Editor and add it to a **5-minute NQ1! / ES1!** chart (MNQ1! / MES1! work too).
-2. **Volatility warm-up:** the ratio needs about 4 months of 5-minute history before it switches on, and setups with a vol rule do not trade until then. If your plan loads less, set **General > Regime: range source** to "Daily bars". It uses daily candles through `request.security` and gives very close results.
-3. With 4-6 trades a week, normal history already shows dozens of trades. Use Deep Backtesting (on plans that have it) to see all 5 years.
+2. **Volatility warm-up:** every setup has a vol rule, and the intraday ratio the backtest used needs about 24 completed sessions of 5-minute history. With about 5,000 bars loaded (roughly 19 days of futures) it never switches on, and the strategy would show 0 trades. So the default **General > Regime: range source** is **Auto**: the ratio from daily candles until the intraday one is ready, then the intraday one. With 5 years of history Auto gives exactly the backtest results. Daily bars for the whole 5 years would give NQ-HF PF 1.54 (unseen 1.27) and ES-HF PF 1.58 (unseen 0.99).
+3. With only a few weeks of 5-minute bars the table shows 20-40 trades, far too few to judge the strategy. Use Deep Backtesting (on plans that have it) to see all 5 years.
 4. **Each setup has its own settings group** (S1 ... S11) with an "Enable this setup" tick box and every setting: setup type, levels, direction, window, flatten time, stop, target, breakeven, limit offset, filters and its vol range.
 5. **General** holds the sessions, days of the week, date range, ATR / EMA / volatility lengths and "Max trades per day, all setups together".
 6. One position at a time. Setups are checked in order every bar, so if two signal on the same bar the lower number wins. A setup cannot enter while another one has a position or a working limit order.
