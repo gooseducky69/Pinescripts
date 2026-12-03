@@ -1,0 +1,151 @@
+//@version=6
+indicator("Key H/L Levels (Overnight / Prev Day / Prev Week)", shorttitle = "Key H/L", overlay = true, max_lines_count = 50, max_labels_count = 50)
+
+// Plots the high and low of:
+//   - Overnight session   (default 18:00 - 09:30 New York time)  -> ONH / ONL
+//   - Previous day session (default 09:30 - 18:00 New York time) -> PDH / PDL
+//   - Previous week                                              -> PWH / PWL
+// Colour scheme: highs are warm colours (red/orange/yellow), lows are cool colours (green/blue).
+// Each line starts at the bar where the high/low was made and extends to the current bar.
+// Use an intraday timeframe; the session levels need intraday bars.
+
+// ─── Inputs: sessions ───────────────────────────────────────────────────────
+grpS    = "Sessions"
+tz      = input.string("America/New_York", "Timezone", group = grpS)
+onSess  = input.session("1800-0930", "Overnight session", group = grpS)
+daySess = input.session("0930-1800", "Day session (previous day)", group = grpS)
+
+// ─── Inputs: display ────────────────────────────────────────────────────────
+grpD       = "Display"
+showLabels = input.bool(true, "Show labels", group = grpD)
+showPrice  = input.bool(true, "Show price in labels", group = grpD)
+lblOffset  = input.int(5, "Extend lines past last bar (bars)", minval = 0, maxval = 100, group = grpD)
+
+// ─── Inputs: levels (colour / line type / width) ────────────────────────────
+grpON  = "Overnight (ONH / ONL)"
+showON = input.bool(true, "Show overnight levels", group = grpON)
+onHCol = input.color(#FFEA00, "High", inline = "onh", group = grpON)
+onHSty = input.string("Solid", "", options = ["Solid", "Dashed", "Dotted"], inline = "onh", group = grpON)
+onHW   = input.int(2, "Width", minval = 1, maxval = 10, inline = "onh", group = grpON)
+onLCol = input.color(#2962FF, "Low ", inline = "onl", group = grpON)
+onLSty = input.string("Solid", "", options = ["Solid", "Dashed", "Dotted"], inline = "onl", group = grpON)
+onLW   = input.int(2, "Width", minval = 1, maxval = 10, inline = "onl", group = grpON)
+
+grpPD  = "Previous Day (PDH / PDL)"
+showPD = input.bool(true, "Show previous day levels", group = grpPD)
+pdHCol = input.color(#FF9100, "High", inline = "pdh", group = grpPD)
+pdHSty = input.string("Solid", "", options = ["Solid", "Dashed", "Dotted"], inline = "pdh", group = grpPD)
+pdHW   = input.int(2, "Width", minval = 1, maxval = 10, inline = "pdh", group = grpPD)
+pdLCol = input.color(#00B0FF, "Low ", inline = "pdl", group = grpPD)
+pdLSty = input.string("Solid", "", options = ["Solid", "Dashed", "Dotted"], inline = "pdl", group = grpPD)
+pdLW   = input.int(2, "Width", minval = 1, maxval = 10, inline = "pdl", group = grpPD)
+
+grpPW  = "Previous Week (PWH / PWL)"
+showPW = input.bool(true, "Show previous week levels", group = grpPW)
+pwHCol = input.color(#FF1744, "High", inline = "pwh", group = grpPW)
+pwHSty = input.string("Solid", "", options = ["Solid", "Dashed", "Dotted"], inline = "pwh", group = grpPW)
+pwHW   = input.int(2, "Width", minval = 1, maxval = 10, inline = "pwh", group = grpPW)
+pwLCol = input.color(#00E676, "Low ", inline = "pwl", group = grpPW)
+pwLSty = input.string("Solid", "", options = ["Solid", "Dashed", "Dotted"], inline = "pwl", group = grpPW)
+pwLW   = input.int(2, "Width", minval = 1, maxval = 10, inline = "pwl", group = grpPW)
+
+// ─── Types & helpers ────────────────────────────────────────────────────────
+// Tracks the running high/low of a period and when each was made.
+type Tracker
+    float hi
+    float lo
+    int   hiT
+    int   loT
+    bool  valid = false
+
+// Begin a new period on this bar. The first bar of the chart may be mid-period, so it is not trusted.
+method begin(Tracker t) =>
+    t.hi    := high
+    t.lo    := low
+    t.hiT   := time
+    t.loT   := time
+    t.valid := bar_index > 0
+
+method update(Tracker t) =>
+    if high > t.hi
+        t.hi  := high
+        t.hiT := time
+    if low < t.lo
+        t.lo  := low
+        t.loT := time
+
+// A drawn level: its line and label.
+type Level
+    line  ln
+    label lb
+
+f_style(string s) =>
+    s == "Dashed" ? line.style_dashed : s == "Dotted" ? line.style_dotted : line.style_solid
+
+f_text(string tag, float y) =>
+    showPrice ? tag + " " + str.tostring(y, format.mintick) : tag
+
+// Replace the level's line/label with a new one at price y, starting at time x1.
+method draw(Level lv, int x1, float y, color c, string sty, int w, string tag) =>
+    line.delete(lv.ln)
+    label.delete(lv.lb)
+    lv.ln := line.new(x1, y, time, y, xloc = xloc.bar_time, color = c, style = f_style(sty), width = w)
+    if showLabels
+        lv.lb := label.new(time, y, f_text(tag, y), xloc = xloc.bar_time, style = label.style_label_left, color = color(na), textcolor = c, size = size.small)
+
+// Stretch the level's line (and move its label) to time xEnd.
+method extend(Level lv, int xEnd) =>
+    if not na(lv.ln)
+        line.set_x2(lv.ln, xEnd)
+    if not na(lv.lb)
+        label.set_x(lv.lb, xEnd)
+
+// ─── State ──────────────────────────────────────────────────────────────────
+var Tracker onT = Tracker.new()
+var Tracker dayT = Tracker.new()
+var Tracker wkT = Tracker.new()
+
+var Level onH = Level.new()
+var Level onL = Level.new()
+var Level pdH = Level.new()
+var Level pdL = Level.new()
+var Level pwH = Level.new()
+var Level pwL = Level.new()
+
+// ─── Overnight session ──────────────────────────────────────────────────────
+inON = not na(time(timeframe.period, onSess, tz))
+if inON and not inON[1]
+    onT.begin()
+else if inON
+    onT.update()
+if not inON and inON[1] and onT.valid and showON
+    onH.draw(onT.hiT, onT.hi, onHCol, onHSty, onHW, "ONH")
+    onL.draw(onT.loT, onT.lo, onLCol, onLSty, onLW, "ONL")
+
+// ─── Day session (becomes "previous day" once it ends) ──────────────────────
+inDay = not na(time(timeframe.period, daySess, tz))
+if inDay and not inDay[1]
+    dayT.begin()
+else if inDay
+    dayT.update()
+if not inDay and inDay[1] and dayT.valid and showPD
+    pdH.draw(dayT.hiT, dayT.hi, pdHCol, pdHSty, pdHW, "PDH")
+    pdL.draw(dayT.loT, dayT.lo, pdLCol, pdLSty, pdLW, "PDL")
+
+// ─── Week ───────────────────────────────────────────────────────────────────
+if timeframe.change("W")
+    if wkT.valid and showPW
+        pwH.draw(wkT.hiT, wkT.hi, pwHCol, pwHSty, pwHW, "PWH")
+        pwL.draw(wkT.loT, wkT.lo, pwLCol, pwLSty, pwLW, "PWL")
+    wkT.begin()
+else
+    wkT.update()
+
+// ─── Keep lines running to the right edge ───────────────────────────────────
+xEnd = time + lblOffset * timeframe.in_seconds() * 1000
+onH.extend(xEnd)
+onL.extend(xEnd)
+pdH.extend(xEnd)
+pdL.extend(xEnd)
+pwH.extend(xEnd)
+pwL.extend(xEnd)
