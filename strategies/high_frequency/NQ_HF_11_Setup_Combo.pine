@@ -1,0 +1,990 @@
+//@version=6
+// Key HL Levels - NQ High-Frequency Combo (11 setups)
+// Built on the Key H/L Levels indicator (ONH/ONL, PDH/PDL, PWH/PWL).
+// 11 setups in one strategy, one position at a time. Designed for NQ on the 5-minute chart.
+//
+// Eleven Key H/L level setups in one strategy, one position at a time: opening fades, midday breakouts, afternoon retests and overnight/evening setups. Each one is switched on or off by the volatility regime, so on most days at least one of them is active.
+//
+// Setups (each has its own settings group below; untick 'Enable' to switch one off):
+//   S1: Fade at ON/PD/PW levels, both ways, entries 0930-1030 NY, vol >= 1, 1.25R target
+//   S2: Breakout at ON/PD/PW levels, both ways, entries 1130-1400 NY, vol >= 1, 3R target
+//   S3: Breakout retest at ON/PD/PW levels, both ways, entries 1300-1545 NY, vol <= 0.9, 1.5R target
+//   S4: Fade at ON/PD/PW levels, both ways, entries 0930-1200 NY, vol <= 0.8, 2R target
+//   S5: Fade at ON levels, longs only, entries 0930-1030 NY, vol <= 0.9, 1.25R target
+//   S6: Fade at ON/PD levels, both ways, entries 0930-1200 NY, vol >= 1.1, 0.75R target
+//   S7: Breakout retest at ON/PD/PW levels, both ways, entries 1300-1545 NY, vol >= 1, 2R target
+//   S8: Breakout at PD/PW levels, shorts only, entries 0200-0800 NY, vol >= 1, 1R target
+//   S9: Sweep & reclaim at PD/PW levels, both ways, entries 1800-2200 NY, vol >= 1.2, 1R target
+//   S10: Sweep & reclaim at ON/PD/PW levels, longs only, entries 1300-1545 NY, vol >= 1, 2R target
+//   S11: Breakout at PD/PW levels, both ways, entries 1800-2200 NY, vol <= 0.8, 2R target
+// 'vol' = volatility regime ratio (14-day average day range / its 100-day average), shown in the table header.
+//
+// Backtest (Python replica of this exact logic): 5-min data Dec 2021-Dec 2026, Databento to Nov 2024 (Sep-Nov sessions skipped), Massive front-month after (every session); $2.50/side commission, 1 tick slippage, limit fills need 1 tick through:
+//   Trades 1407 (6.4 per week) | Net $329,820 | Profit factor 1.59 | Win rate 38.4%
+//   Avg trade $234 | Avg win $1,647 | Avg loss -$645
+//   Max drawdown from peak -$15,620 | Max drawdown below $0: never
+//   PF Dec 2021-Nov 2024 1.64 (751) | PF Dec 2024-Apr 2026 1.69 (461) | PF May-Dec 2026, unseen holdout 1.34 (195 trades, $43,140)
+//   By year: 2021: $19,165, 2022: $89,050, 2023: $22,215, 2024: $24,835, 2025: $86,885, 2026: $87,670
+strategy("Key HL Levels - NQ High-Frequency Combo (11 setups)", shorttitle = "NQ HF Combo", overlay = true, initial_capital = 50000,
+     default_qty_type = strategy.fixed, default_qty_value = 1,
+     commission_type = strategy.commission.cash_per_contract, commission_value = 2.5,
+     slippage = 1, backtest_fill_limits_assumption = 1, process_orders_on_close = false,
+     max_bars_back = 1000)
+
+// ═══════════════════════════ GENERAL INPUTS ═══════════════════════════
+grpG    = "General"
+tz      = input.string("America/New_York", "Timezone", group = grpG)
+onSess  = input.session("1800-0930", "Overnight session (ONH/ONL)", group = grpG)
+daySess = input.session("0930-1800", "Day session (PDH/PDL)", group = grpG)
+maxAll  = input.int(20, "Max trades per day, all setups together", minval = 1, group = grpG)
+dMon    = input.bool(true, "Mon", inline = "dow", group = grpG)
+dTue    = input.bool(true, "Tue", inline = "dow", group = grpG)
+dWed    = input.bool(true, "Wed", inline = "dow", group = grpG)
+dThu    = input.bool(true, "Thu", inline = "dow", group = grpG)
+dFri    = input.bool(true, "Fri", inline = "dow", group = grpG)
+useDate = input.bool(false, "Limit backtest dates", group = grpG)
+dFrom   = input.time(timestamp("2021-12-01T00:00:00"), "From", group = grpG)
+dTo     = input.time(timestamp("2099-01-01T00:00:00"), "To", group = grpG)
+atrLen  = input.int(14, "ATR length", minval = 1, group = grpG)
+emaLen  = input.int(600, "Trend EMA length (bars; 600 on 5m ~ 50 EMA on 1h)", minval = 2, group = grpG)
+vrDays  = input.int(14, "Regime: day-range average length (days)", minval = 1, group = grpG)
+vrLong  = input.int(100, "Regime: baseline length (days)", minval = 5, group = grpG)
+vrSrc   = input.string("Intraday day session", "Regime: range source", options = ["Intraday day session", "Daily bars"], group = grpG,
+     tooltip = "Ratio = average 09:30-18:00 range of the last 14 days / its 100-day average. Intraday = exactly what the backtest used (needs about 4 months of 5-minute history before it switches on). Daily bars = full-session daily candles via request.security, works with short history. Results are close.")
+showLv  = input.bool(true, "Plot key levels", group = grpG)
+showTbl = input.bool(true, "Show results table", group = grpG)
+showMod = input.bool(true, "Table: show each setup's results", group = grpG)
+tblPos  = input.string("Top Right", "Table position", options = ["Top Right", "Top Left", "Top Center", "Middle Right", "Middle Left", "Bottom Right", "Bottom Left", "Bottom Center"], group = grpG)
+tblTxt  = input.string("Small", "Table text size", options = ["Tiny", "Small", "Normal", "Large"], group = grpG)
+
+grp1 = "Setup 1: Fade ON/PD/PW 0930-1030, vol >= 1"
+m1On      = input.bool(true, "Enable this setup", group = grp1)
+m1Setup   = input.string("Fade first touch (limit)", "Setup type", options = ["Sweep & Reclaim (reversal)", "Breakout (momentum)", "Breakout + Retest (limit)", "Fade first touch (limit)"], group = grp1)
+m1ON      = input.bool(true, "Overnight levels (ONH/ONL)", inline = "lv1", group = grp1)
+m1PD      = input.bool(true, "Prev day (PDH/PDL)", inline = "lv1", group = grp1)
+m1PW      = input.bool(true, "Prev week (PWH/PWL)", inline = "lv1", group = grp1)
+m1Dir     = input.string("Both", "Direction", options = ["Both", "Long only", "Short only"], group = grp1)
+m1Fresh   = input.bool(true, "Level must be fresh", group = grp1)
+m1Max     = input.int(2, "Max trades per day (this setup)", minval = 1, group = grp1)
+m1Win     = input.session("0930-1030", "Entry window", group = grp1)
+m1Flat    = input.int(1555, "Flatten at (HHMM)", minval = 0, maxval = 2359, group = grp1)
+m1MinDep  = input.float(0, "Sweep: min depth (x ATR)", minval = 0, step = 0.05, group = grp1)
+m1MaxDep  = input.float(3, "Sweep: max depth (x ATR)", minval = 0, step = 0.25, group = grp1)
+m1RclN    = input.int(3, "Sweep: bars allowed to reclaim", minval = 1, group = grp1)
+m1Rej     = input.bool(false, "Sweep: require rejection candle", group = grp1)
+m1Buf     = input.float(0, "Close-through / reclaim buffer (x ATR)", minval = 0, step = 0.05, group = grp1)
+m1RtN     = input.int(24, "Limit order valid for (bars)", minval = 1, group = grp1)
+m1RtOff   = input.float(0.25, "Limit offset from level (x ATR, + = deeper)", step = 0.05, group = grp1)
+m1Stop    = input.string("ATR from level", "Stop type", options = ["Beyond sweep/bar extreme", "ATR from entry", "ATR from level"], group = grp1)
+m1StopK   = input.float(3, "Stop buffer / distance (x ATR)", minval = 0, step = 0.05, group = grp1)
+m1MinStop = input.float(0, "Min stop (points)", minval = 0, group = grp1)
+m1MaxStop = input.float(100000, "Max stop (points), skip if wider", minval = 0, group = grp1)
+m1Tgt     = input.string("R multiple", "Target type", options = ["R multiple", "Opposite level", "R multiple capped at opposite level"], group = grp1)
+m1RR      = input.float(1.25, "Reward : Risk", minval = 0.1, step = 0.25, group = grp1)
+m1MinRR   = input.float(0, "Min reward:risk to take trade (0 = off)", minval = 0, step = 0.25, group = grp1)
+m1BE      = input.float(0.5, "Breakeven at +R (0 = off)", minval = 0, step = 0.25, group = grp1)
+m1Trail   = input.float(0, "Trail after breakeven (x ATR, 0 = off)", minval = 0, step = 0.25, group = grp1)
+m1MaxBars = input.int(0, "Max bars in trade (0 = off)", minval = 0, group = grp1)
+m1Trend   = input.string("Against trend", "Trend filter (EMA)", options = ["Off", "With trend", "Against trend"], group = grp1)
+m1Vwap    = input.string("Off", "VWAP filter", options = ["Off", "With trend", "Against trend"], group = grp1)
+m1Confl   = input.float(0, "Confluence: another level within (x ATR, 0 = off)", minval = 0, step = 0.25, group = grp1)
+m1VrMin   = input.float(1, "Volatility regime: min ratio (0 = off)", minval = 0, step = 0.05, group = grp1)
+m1VrMax   = input.float(99, "Volatility regime: max ratio (99 = off)", minval = 0, step = 0.05, group = grp1)
+
+grp2 = "Setup 2: Break ON/PD/PW 1130-1400, vol >= 1"
+m2On      = input.bool(true, "Enable this setup", group = grp2)
+m2Setup   = input.string("Breakout (momentum)", "Setup type", options = ["Sweep & Reclaim (reversal)", "Breakout (momentum)", "Breakout + Retest (limit)", "Fade first touch (limit)"], group = grp2)
+m2ON      = input.bool(true, "Overnight levels (ONH/ONL)", inline = "lv2", group = grp2)
+m2PD      = input.bool(true, "Prev day (PDH/PDL)", inline = "lv2", group = grp2)
+m2PW      = input.bool(true, "Prev week (PWH/PWL)", inline = "lv2", group = grp2)
+m2Dir     = input.string("Both", "Direction", options = ["Both", "Long only", "Short only"], group = grp2)
+m2Fresh   = input.bool(true, "Level must be fresh", group = grp2)
+m2Max     = input.int(2, "Max trades per day (this setup)", minval = 1, group = grp2)
+m2Win     = input.session("1130-1400", "Entry window", group = grp2)
+m2Flat    = input.int(1555, "Flatten at (HHMM)", minval = 0, maxval = 2359, group = grp2)
+m2MinDep  = input.float(0, "Sweep: min depth (x ATR)", minval = 0, step = 0.05, group = grp2)
+m2MaxDep  = input.float(3, "Sweep: max depth (x ATR)", minval = 0, step = 0.25, group = grp2)
+m2RclN    = input.int(3, "Sweep: bars allowed to reclaim", minval = 1, group = grp2)
+m2Rej     = input.bool(false, "Sweep: require rejection candle", group = grp2)
+m2Buf     = input.float(0, "Close-through / reclaim buffer (x ATR)", minval = 0, step = 0.05, group = grp2)
+m2RtN     = input.int(12, "Limit order valid for (bars)", minval = 1, group = grp2)
+m2RtOff   = input.float(0, "Limit offset from level (x ATR, + = deeper)", step = 0.05, group = grp2)
+m2Stop    = input.string("ATR from level", "Stop type", options = ["Beyond sweep/bar extreme", "ATR from entry", "ATR from level"], group = grp2)
+m2StopK   = input.float(2, "Stop buffer / distance (x ATR)", minval = 0, step = 0.05, group = grp2)
+m2MinStop = input.float(0, "Min stop (points)", minval = 0, group = grp2)
+m2MaxStop = input.float(100000, "Max stop (points), skip if wider", minval = 0, group = grp2)
+m2Tgt     = input.string("R multiple", "Target type", options = ["R multiple", "Opposite level", "R multiple capped at opposite level"], group = grp2)
+m2RR      = input.float(3, "Reward : Risk", minval = 0.1, step = 0.25, group = grp2)
+m2MinRR   = input.float(0, "Min reward:risk to take trade (0 = off)", minval = 0, step = 0.25, group = grp2)
+m2BE      = input.float(0, "Breakeven at +R (0 = off)", minval = 0, step = 0.25, group = grp2)
+m2Trail   = input.float(0, "Trail after breakeven (x ATR, 0 = off)", minval = 0, step = 0.25, group = grp2)
+m2MaxBars = input.int(0, "Max bars in trade (0 = off)", minval = 0, group = grp2)
+m2Trend   = input.string("With trend", "Trend filter (EMA)", options = ["Off", "With trend", "Against trend"], group = grp2)
+m2Vwap    = input.string("Off", "VWAP filter", options = ["Off", "With trend", "Against trend"], group = grp2)
+m2Confl   = input.float(0, "Confluence: another level within (x ATR, 0 = off)", minval = 0, step = 0.25, group = grp2)
+m2VrMin   = input.float(1, "Volatility regime: min ratio (0 = off)", minval = 0, step = 0.05, group = grp2)
+m2VrMax   = input.float(99, "Volatility regime: max ratio (99 = off)", minval = 0, step = 0.05, group = grp2)
+
+grp3 = "Setup 3: Retest ON/PD/PW 1300-1545, vol <= 0.9"
+m3On      = input.bool(true, "Enable this setup", group = grp3)
+m3Setup   = input.string("Breakout + Retest (limit)", "Setup type", options = ["Sweep & Reclaim (reversal)", "Breakout (momentum)", "Breakout + Retest (limit)", "Fade first touch (limit)"], group = grp3)
+m3ON      = input.bool(true, "Overnight levels (ONH/ONL)", inline = "lv3", group = grp3)
+m3PD      = input.bool(true, "Prev day (PDH/PDL)", inline = "lv3", group = grp3)
+m3PW      = input.bool(true, "Prev week (PWH/PWL)", inline = "lv3", group = grp3)
+m3Dir     = input.string("Both", "Direction", options = ["Both", "Long only", "Short only"], group = grp3)
+m3Fresh   = input.bool(true, "Level must be fresh", group = grp3)
+m3Max     = input.int(2, "Max trades per day (this setup)", minval = 1, group = grp3)
+m3Win     = input.session("1300-1545", "Entry window", group = grp3)
+m3Flat    = input.int(1555, "Flatten at (HHMM)", minval = 0, maxval = 2359, group = grp3)
+m3MinDep  = input.float(0, "Sweep: min depth (x ATR)", minval = 0, step = 0.05, group = grp3)
+m3MaxDep  = input.float(3, "Sweep: max depth (x ATR)", minval = 0, step = 0.25, group = grp3)
+m3RclN    = input.int(3, "Sweep: bars allowed to reclaim", minval = 1, group = grp3)
+m3Rej     = input.bool(false, "Sweep: require rejection candle", group = grp3)
+m3Buf     = input.float(0, "Close-through / reclaim buffer (x ATR)", minval = 0, step = 0.05, group = grp3)
+m3RtN     = input.int(12, "Limit order valid for (bars)", minval = 1, group = grp3)
+m3RtOff   = input.float(0.5, "Limit offset from level (x ATR, + = deeper)", step = 0.05, group = grp3)
+m3Stop    = input.string("ATR from level", "Stop type", options = ["Beyond sweep/bar extreme", "ATR from entry", "ATR from level"], group = grp3)
+m3StopK   = input.float(1.5, "Stop buffer / distance (x ATR)", minval = 0, step = 0.05, group = grp3)
+m3MinStop = input.float(0, "Min stop (points)", minval = 0, group = grp3)
+m3MaxStop = input.float(100000, "Max stop (points), skip if wider", minval = 0, group = grp3)
+m3Tgt     = input.string("R multiple", "Target type", options = ["R multiple", "Opposite level", "R multiple capped at opposite level"], group = grp3)
+m3RR      = input.float(1.5, "Reward : Risk", minval = 0.1, step = 0.25, group = grp3)
+m3MinRR   = input.float(0, "Min reward:risk to take trade (0 = off)", minval = 0, step = 0.25, group = grp3)
+m3BE      = input.float(0, "Breakeven at +R (0 = off)", minval = 0, step = 0.25, group = grp3)
+m3Trail   = input.float(0, "Trail after breakeven (x ATR, 0 = off)", minval = 0, step = 0.25, group = grp3)
+m3MaxBars = input.int(0, "Max bars in trade (0 = off)", minval = 0, group = grp3)
+m3Trend   = input.string("Off", "Trend filter (EMA)", options = ["Off", "With trend", "Against trend"], group = grp3)
+m3Vwap    = input.string("Off", "VWAP filter", options = ["Off", "With trend", "Against trend"], group = grp3)
+m3Confl   = input.float(0, "Confluence: another level within (x ATR, 0 = off)", minval = 0, step = 0.25, group = grp3)
+m3VrMin   = input.float(0, "Volatility regime: min ratio (0 = off)", minval = 0, step = 0.05, group = grp3)
+m3VrMax   = input.float(0.9, "Volatility regime: max ratio (99 = off)", minval = 0, step = 0.05, group = grp3)
+
+grp4 = "Setup 4: Fade ON/PD/PW 0930-1200, vol <= 0.8"
+m4On      = input.bool(true, "Enable this setup", group = grp4)
+m4Setup   = input.string("Fade first touch (limit)", "Setup type", options = ["Sweep & Reclaim (reversal)", "Breakout (momentum)", "Breakout + Retest (limit)", "Fade first touch (limit)"], group = grp4)
+m4ON      = input.bool(true, "Overnight levels (ONH/ONL)", inline = "lv4", group = grp4)
+m4PD      = input.bool(true, "Prev day (PDH/PDL)", inline = "lv4", group = grp4)
+m4PW      = input.bool(true, "Prev week (PWH/PWL)", inline = "lv4", group = grp4)
+m4Dir     = input.string("Both", "Direction", options = ["Both", "Long only", "Short only"], group = grp4)
+m4Fresh   = input.bool(true, "Level must be fresh", group = grp4)
+m4Max     = input.int(2, "Max trades per day (this setup)", minval = 1, group = grp4)
+m4Win     = input.session("0930-1200", "Entry window", group = grp4)
+m4Flat    = input.int(1555, "Flatten at (HHMM)", minval = 0, maxval = 2359, group = grp4)
+m4MinDep  = input.float(0, "Sweep: min depth (x ATR)", minval = 0, step = 0.05, group = grp4)
+m4MaxDep  = input.float(3, "Sweep: max depth (x ATR)", minval = 0, step = 0.25, group = grp4)
+m4RclN    = input.int(3, "Sweep: bars allowed to reclaim", minval = 1, group = grp4)
+m4Rej     = input.bool(false, "Sweep: require rejection candle", group = grp4)
+m4Buf     = input.float(0, "Close-through / reclaim buffer (x ATR)", minval = 0, step = 0.05, group = grp4)
+m4RtN     = input.int(24, "Limit order valid for (bars)", minval = 1, group = grp4)
+m4RtOff   = input.float(0.25, "Limit offset from level (x ATR, + = deeper)", step = 0.05, group = grp4)
+m4Stop    = input.string("ATR from level", "Stop type", options = ["Beyond sweep/bar extreme", "ATR from entry", "ATR from level"], group = grp4)
+m4StopK   = input.float(2, "Stop buffer / distance (x ATR)", minval = 0, step = 0.05, group = grp4)
+m4MinStop = input.float(0, "Min stop (points)", minval = 0, group = grp4)
+m4MaxStop = input.float(100000, "Max stop (points), skip if wider", minval = 0, group = grp4)
+m4Tgt     = input.string("R multiple", "Target type", options = ["R multiple", "Opposite level", "R multiple capped at opposite level"], group = grp4)
+m4RR      = input.float(2, "Reward : Risk", minval = 0.1, step = 0.25, group = grp4)
+m4MinRR   = input.float(0, "Min reward:risk to take trade (0 = off)", minval = 0, step = 0.25, group = grp4)
+m4BE      = input.float(0.5, "Breakeven at +R (0 = off)", minval = 0, step = 0.25, group = grp4)
+m4Trail   = input.float(0, "Trail after breakeven (x ATR, 0 = off)", minval = 0, step = 0.25, group = grp4)
+m4MaxBars = input.int(0, "Max bars in trade (0 = off)", minval = 0, group = grp4)
+m4Trend   = input.string("Against trend", "Trend filter (EMA)", options = ["Off", "With trend", "Against trend"], group = grp4)
+m4Vwap    = input.string("Off", "VWAP filter", options = ["Off", "With trend", "Against trend"], group = grp4)
+m4Confl   = input.float(0, "Confluence: another level within (x ATR, 0 = off)", minval = 0, step = 0.25, group = grp4)
+m4VrMin   = input.float(0, "Volatility regime: min ratio (0 = off)", minval = 0, step = 0.05, group = grp4)
+m4VrMax   = input.float(0.8, "Volatility regime: max ratio (99 = off)", minval = 0, step = 0.05, group = grp4)
+
+grp5 = "Setup 5: Fade long ON 0930-1030, vol <= 0.9"
+m5On      = input.bool(true, "Enable this setup", group = grp5)
+m5Setup   = input.string("Fade first touch (limit)", "Setup type", options = ["Sweep & Reclaim (reversal)", "Breakout (momentum)", "Breakout + Retest (limit)", "Fade first touch (limit)"], group = grp5)
+m5ON      = input.bool(true, "Overnight levels (ONH/ONL)", inline = "lv5", group = grp5)
+m5PD      = input.bool(false, "Prev day (PDH/PDL)", inline = "lv5", group = grp5)
+m5PW      = input.bool(false, "Prev week (PWH/PWL)", inline = "lv5", group = grp5)
+m5Dir     = input.string("Long only", "Direction", options = ["Both", "Long only", "Short only"], group = grp5)
+m5Fresh   = input.bool(true, "Level must be fresh", group = grp5)
+m5Max     = input.int(2, "Max trades per day (this setup)", minval = 1, group = grp5)
+m5Win     = input.session("0930-1030", "Entry window", group = grp5)
+m5Flat    = input.int(1555, "Flatten at (HHMM)", minval = 0, maxval = 2359, group = grp5)
+m5MinDep  = input.float(0, "Sweep: min depth (x ATR)", minval = 0, step = 0.05, group = grp5)
+m5MaxDep  = input.float(3, "Sweep: max depth (x ATR)", minval = 0, step = 0.25, group = grp5)
+m5RclN    = input.int(3, "Sweep: bars allowed to reclaim", minval = 1, group = grp5)
+m5Rej     = input.bool(false, "Sweep: require rejection candle", group = grp5)
+m5Buf     = input.float(0, "Close-through / reclaim buffer (x ATR)", minval = 0, step = 0.05, group = grp5)
+m5RtN     = input.int(24, "Limit order valid for (bars)", minval = 1, group = grp5)
+m5RtOff   = input.float(0.25, "Limit offset from level (x ATR, + = deeper)", step = 0.05, group = grp5)
+m5Stop    = input.string("ATR from level", "Stop type", options = ["Beyond sweep/bar extreme", "ATR from entry", "ATR from level"], group = grp5)
+m5StopK   = input.float(2, "Stop buffer / distance (x ATR)", minval = 0, step = 0.05, group = grp5)
+m5MinStop = input.float(0, "Min stop (points)", minval = 0, group = grp5)
+m5MaxStop = input.float(100000, "Max stop (points), skip if wider", minval = 0, group = grp5)
+m5Tgt     = input.string("R multiple", "Target type", options = ["R multiple", "Opposite level", "R multiple capped at opposite level"], group = grp5)
+m5RR      = input.float(1.25, "Reward : Risk", minval = 0.1, step = 0.25, group = grp5)
+m5MinRR   = input.float(0, "Min reward:risk to take trade (0 = off)", minval = 0, step = 0.25, group = grp5)
+m5BE      = input.float(0.5, "Breakeven at +R (0 = off)", minval = 0, step = 0.25, group = grp5)
+m5Trail   = input.float(0, "Trail after breakeven (x ATR, 0 = off)", minval = 0, step = 0.25, group = grp5)
+m5MaxBars = input.int(0, "Max bars in trade (0 = off)", minval = 0, group = grp5)
+m5Trend   = input.string("Off", "Trend filter (EMA)", options = ["Off", "With trend", "Against trend"], group = grp5)
+m5Vwap    = input.string("Off", "VWAP filter", options = ["Off", "With trend", "Against trend"], group = grp5)
+m5Confl   = input.float(0, "Confluence: another level within (x ATR, 0 = off)", minval = 0, step = 0.25, group = grp5)
+m5VrMin   = input.float(0, "Volatility regime: min ratio (0 = off)", minval = 0, step = 0.05, group = grp5)
+m5VrMax   = input.float(0.9, "Volatility regime: max ratio (99 = off)", minval = 0, step = 0.05, group = grp5)
+
+grp6 = "Setup 6: Fade ON/PD 0930-1200, vol >= 1.1"
+m6On      = input.bool(true, "Enable this setup", group = grp6)
+m6Setup   = input.string("Fade first touch (limit)", "Setup type", options = ["Sweep & Reclaim (reversal)", "Breakout (momentum)", "Breakout + Retest (limit)", "Fade first touch (limit)"], group = grp6)
+m6ON      = input.bool(true, "Overnight levels (ONH/ONL)", inline = "lv6", group = grp6)
+m6PD      = input.bool(true, "Prev day (PDH/PDL)", inline = "lv6", group = grp6)
+m6PW      = input.bool(false, "Prev week (PWH/PWL)", inline = "lv6", group = grp6)
+m6Dir     = input.string("Both", "Direction", options = ["Both", "Long only", "Short only"], group = grp6)
+m6Fresh   = input.bool(true, "Level must be fresh", group = grp6)
+m6Max     = input.int(2, "Max trades per day (this setup)", minval = 1, group = grp6)
+m6Win     = input.session("0930-1200", "Entry window", group = grp6)
+m6Flat    = input.int(1555, "Flatten at (HHMM)", minval = 0, maxval = 2359, group = grp6)
+m6MinDep  = input.float(0, "Sweep: min depth (x ATR)", minval = 0, step = 0.05, group = grp6)
+m6MaxDep  = input.float(3, "Sweep: max depth (x ATR)", minval = 0, step = 0.25, group = grp6)
+m6RclN    = input.int(3, "Sweep: bars allowed to reclaim", minval = 1, group = grp6)
+m6Rej     = input.bool(false, "Sweep: require rejection candle", group = grp6)
+m6Buf     = input.float(0, "Close-through / reclaim buffer (x ATR)", minval = 0, step = 0.05, group = grp6)
+m6RtN     = input.int(24, "Limit order valid for (bars)", minval = 1, group = grp6)
+m6RtOff   = input.float(0.5, "Limit offset from level (x ATR, + = deeper)", step = 0.05, group = grp6)
+m6Stop    = input.string("ATR from level", "Stop type", options = ["Beyond sweep/bar extreme", "ATR from entry", "ATR from level"], group = grp6)
+m6StopK   = input.float(2, "Stop buffer / distance (x ATR)", minval = 0, step = 0.05, group = grp6)
+m6MinStop = input.float(0, "Min stop (points)", minval = 0, group = grp6)
+m6MaxStop = input.float(100000, "Max stop (points), skip if wider", minval = 0, group = grp6)
+m6Tgt     = input.string("R multiple", "Target type", options = ["R multiple", "Opposite level", "R multiple capped at opposite level"], group = grp6)
+m6RR      = input.float(0.75, "Reward : Risk", minval = 0.1, step = 0.25, group = grp6)
+m6MinRR   = input.float(0, "Min reward:risk to take trade (0 = off)", minval = 0, step = 0.25, group = grp6)
+m6BE      = input.float(0.5, "Breakeven at +R (0 = off)", minval = 0, step = 0.25, group = grp6)
+m6Trail   = input.float(0, "Trail after breakeven (x ATR, 0 = off)", minval = 0, step = 0.25, group = grp6)
+m6MaxBars = input.int(0, "Max bars in trade (0 = off)", minval = 0, group = grp6)
+m6Trend   = input.string("Off", "Trend filter (EMA)", options = ["Off", "With trend", "Against trend"], group = grp6)
+m6Vwap    = input.string("Off", "VWAP filter", options = ["Off", "With trend", "Against trend"], group = grp6)
+m6Confl   = input.float(0, "Confluence: another level within (x ATR, 0 = off)", minval = 0, step = 0.25, group = grp6)
+m6VrMin   = input.float(1.1, "Volatility regime: min ratio (0 = off)", minval = 0, step = 0.05, group = grp6)
+m6VrMax   = input.float(99, "Volatility regime: max ratio (99 = off)", minval = 0, step = 0.05, group = grp6)
+
+grp7 = "Setup 7: Retest ON/PD/PW 1300-1545, vol >= 1"
+m7On      = input.bool(true, "Enable this setup", group = grp7)
+m7Setup   = input.string("Breakout + Retest (limit)", "Setup type", options = ["Sweep & Reclaim (reversal)", "Breakout (momentum)", "Breakout + Retest (limit)", "Fade first touch (limit)"], group = grp7)
+m7ON      = input.bool(true, "Overnight levels (ONH/ONL)", inline = "lv7", group = grp7)
+m7PD      = input.bool(true, "Prev day (PDH/PDL)", inline = "lv7", group = grp7)
+m7PW      = input.bool(true, "Prev week (PWH/PWL)", inline = "lv7", group = grp7)
+m7Dir     = input.string("Both", "Direction", options = ["Both", "Long only", "Short only"], group = grp7)
+m7Fresh   = input.bool(true, "Level must be fresh", group = grp7)
+m7Max     = input.int(2, "Max trades per day (this setup)", minval = 1, group = grp7)
+m7Win     = input.session("1300-1545", "Entry window", group = grp7)
+m7Flat    = input.int(1555, "Flatten at (HHMM)", minval = 0, maxval = 2359, group = grp7)
+m7MinDep  = input.float(0, "Sweep: min depth (x ATR)", minval = 0, step = 0.05, group = grp7)
+m7MaxDep  = input.float(3, "Sweep: max depth (x ATR)", minval = 0, step = 0.25, group = grp7)
+m7RclN    = input.int(3, "Sweep: bars allowed to reclaim", minval = 1, group = grp7)
+m7Rej     = input.bool(false, "Sweep: require rejection candle", group = grp7)
+m7Buf     = input.float(0.25, "Close-through / reclaim buffer (x ATR)", minval = 0, step = 0.05, group = grp7)
+m7RtN     = input.int(12, "Limit order valid for (bars)", minval = 1, group = grp7)
+m7RtOff   = input.float(0, "Limit offset from level (x ATR, + = deeper)", step = 0.05, group = grp7)
+m7Stop    = input.string("ATR from level", "Stop type", options = ["Beyond sweep/bar extreme", "ATR from entry", "ATR from level"], group = grp7)
+m7StopK   = input.float(1.5, "Stop buffer / distance (x ATR)", minval = 0, step = 0.05, group = grp7)
+m7MinStop = input.float(0, "Min stop (points)", minval = 0, group = grp7)
+m7MaxStop = input.float(100000, "Max stop (points), skip if wider", minval = 0, group = grp7)
+m7Tgt     = input.string("R multiple", "Target type", options = ["R multiple", "Opposite level", "R multiple capped at opposite level"], group = grp7)
+m7RR      = input.float(2, "Reward : Risk", minval = 0.1, step = 0.25, group = grp7)
+m7MinRR   = input.float(0, "Min reward:risk to take trade (0 = off)", minval = 0, step = 0.25, group = grp7)
+m7BE      = input.float(0, "Breakeven at +R (0 = off)", minval = 0, step = 0.25, group = grp7)
+m7Trail   = input.float(0, "Trail after breakeven (x ATR, 0 = off)", minval = 0, step = 0.25, group = grp7)
+m7MaxBars = input.int(0, "Max bars in trade (0 = off)", minval = 0, group = grp7)
+m7Trend   = input.string("Off", "Trend filter (EMA)", options = ["Off", "With trend", "Against trend"], group = grp7)
+m7Vwap    = input.string("Off", "VWAP filter", options = ["Off", "With trend", "Against trend"], group = grp7)
+m7Confl   = input.float(0, "Confluence: another level within (x ATR, 0 = off)", minval = 0, step = 0.25, group = grp7)
+m7VrMin   = input.float(1, "Volatility regime: min ratio (0 = off)", minval = 0, step = 0.05, group = grp7)
+m7VrMax   = input.float(99, "Volatility regime: max ratio (99 = off)", minval = 0, step = 0.05, group = grp7)
+
+grp8 = "Setup 8: Break short PD/PW 0200-0800, vol >= 1"
+m8On      = input.bool(true, "Enable this setup", group = grp8)
+m8Setup   = input.string("Breakout (momentum)", "Setup type", options = ["Sweep & Reclaim (reversal)", "Breakout (momentum)", "Breakout + Retest (limit)", "Fade first touch (limit)"], group = grp8)
+m8ON      = input.bool(false, "Overnight levels (ONH/ONL)", inline = "lv8", group = grp8)
+m8PD      = input.bool(true, "Prev day (PDH/PDL)", inline = "lv8", group = grp8)
+m8PW      = input.bool(true, "Prev week (PWH/PWL)", inline = "lv8", group = grp8)
+m8Dir     = input.string("Short only", "Direction", options = ["Both", "Long only", "Short only"], group = grp8)
+m8Fresh   = input.bool(true, "Level must be fresh", group = grp8)
+m8Max     = input.int(2, "Max trades per day (this setup)", minval = 1, group = grp8)
+m8Win     = input.session("0200-0800", "Entry window", group = grp8)
+m8Flat    = input.int(925, "Flatten at (HHMM)", minval = 0, maxval = 2359, group = grp8)
+m8MinDep  = input.float(0, "Sweep: min depth (x ATR)", minval = 0, step = 0.05, group = grp8)
+m8MaxDep  = input.float(3, "Sweep: max depth (x ATR)", minval = 0, step = 0.25, group = grp8)
+m8RclN    = input.int(3, "Sweep: bars allowed to reclaim", minval = 1, group = grp8)
+m8Rej     = input.bool(false, "Sweep: require rejection candle", group = grp8)
+m8Buf     = input.float(0, "Close-through / reclaim buffer (x ATR)", minval = 0, step = 0.05, group = grp8)
+m8RtN     = input.int(12, "Limit order valid for (bars)", minval = 1, group = grp8)
+m8RtOff   = input.float(0, "Limit offset from level (x ATR, + = deeper)", step = 0.05, group = grp8)
+m8Stop    = input.string("ATR from level", "Stop type", options = ["Beyond sweep/bar extreme", "ATR from entry", "ATR from level"], group = grp8)
+m8StopK   = input.float(2, "Stop buffer / distance (x ATR)", minval = 0, step = 0.05, group = grp8)
+m8MinStop = input.float(0, "Min stop (points)", minval = 0, group = grp8)
+m8MaxStop = input.float(100000, "Max stop (points), skip if wider", minval = 0, group = grp8)
+m8Tgt     = input.string("R multiple", "Target type", options = ["R multiple", "Opposite level", "R multiple capped at opposite level"], group = grp8)
+m8RR      = input.float(1, "Reward : Risk", minval = 0.1, step = 0.25, group = grp8)
+m8MinRR   = input.float(0, "Min reward:risk to take trade (0 = off)", minval = 0, step = 0.25, group = grp8)
+m8BE      = input.float(0, "Breakeven at +R (0 = off)", minval = 0, step = 0.25, group = grp8)
+m8Trail   = input.float(0, "Trail after breakeven (x ATR, 0 = off)", minval = 0, step = 0.25, group = grp8)
+m8MaxBars = input.int(0, "Max bars in trade (0 = off)", minval = 0, group = grp8)
+m8Trend   = input.string("Off", "Trend filter (EMA)", options = ["Off", "With trend", "Against trend"], group = grp8)
+m8Vwap    = input.string("Off", "VWAP filter", options = ["Off", "With trend", "Against trend"], group = grp8)
+m8Confl   = input.float(0, "Confluence: another level within (x ATR, 0 = off)", minval = 0, step = 0.25, group = grp8)
+m8VrMin   = input.float(1, "Volatility regime: min ratio (0 = off)", minval = 0, step = 0.05, group = grp8)
+m8VrMax   = input.float(99, "Volatility regime: max ratio (99 = off)", minval = 0, step = 0.05, group = grp8)
+
+grp9 = "Setup 9: Sweep PD/PW 1800-2200, vol >= 1.2"
+m9On      = input.bool(true, "Enable this setup", group = grp9)
+m9Setup   = input.string("Sweep & Reclaim (reversal)", "Setup type", options = ["Sweep & Reclaim (reversal)", "Breakout (momentum)", "Breakout + Retest (limit)", "Fade first touch (limit)"], group = grp9)
+m9ON      = input.bool(false, "Overnight levels (ONH/ONL)", inline = "lv9", group = grp9)
+m9PD      = input.bool(true, "Prev day (PDH/PDL)", inline = "lv9", group = grp9)
+m9PW      = input.bool(true, "Prev week (PWH/PWL)", inline = "lv9", group = grp9)
+m9Dir     = input.string("Both", "Direction", options = ["Both", "Long only", "Short only"], group = grp9)
+m9Fresh   = input.bool(true, "Level must be fresh", group = grp9)
+m9Max     = input.int(2, "Max trades per day (this setup)", minval = 1, group = grp9)
+m9Win     = input.session("1800-2200", "Entry window", group = grp9)
+m9Flat    = input.int(925, "Flatten at (HHMM)", minval = 0, maxval = 2359, group = grp9)
+m9MinDep  = input.float(0, "Sweep: min depth (x ATR)", minval = 0, step = 0.05, group = grp9)
+m9MaxDep  = input.float(3, "Sweep: max depth (x ATR)", minval = 0, step = 0.25, group = grp9)
+m9RclN    = input.int(3, "Sweep: bars allowed to reclaim", minval = 1, group = grp9)
+m9Rej     = input.bool(false, "Sweep: require rejection candle", group = grp9)
+m9Buf     = input.float(0, "Close-through / reclaim buffer (x ATR)", minval = 0, step = 0.05, group = grp9)
+m9RtN     = input.int(12, "Limit order valid for (bars)", minval = 1, group = grp9)
+m9RtOff   = input.float(0, "Limit offset from level (x ATR, + = deeper)", step = 0.05, group = grp9)
+m9Stop    = input.string("Beyond sweep/bar extreme", "Stop type", options = ["Beyond sweep/bar extreme", "ATR from entry", "ATR from level"], group = grp9)
+m9StopK   = input.float(1, "Stop buffer / distance (x ATR)", minval = 0, step = 0.05, group = grp9)
+m9MinStop = input.float(0, "Min stop (points)", minval = 0, group = grp9)
+m9MaxStop = input.float(100000, "Max stop (points), skip if wider", minval = 0, group = grp9)
+m9Tgt     = input.string("R multiple", "Target type", options = ["R multiple", "Opposite level", "R multiple capped at opposite level"], group = grp9)
+m9RR      = input.float(1, "Reward : Risk", minval = 0.1, step = 0.25, group = grp9)
+m9MinRR   = input.float(0, "Min reward:risk to take trade (0 = off)", minval = 0, step = 0.25, group = grp9)
+m9BE      = input.float(0, "Breakeven at +R (0 = off)", minval = 0, step = 0.25, group = grp9)
+m9Trail   = input.float(0, "Trail after breakeven (x ATR, 0 = off)", minval = 0, step = 0.25, group = grp9)
+m9MaxBars = input.int(0, "Max bars in trade (0 = off)", minval = 0, group = grp9)
+m9Trend   = input.string("Off", "Trend filter (EMA)", options = ["Off", "With trend", "Against trend"], group = grp9)
+m9Vwap    = input.string("Off", "VWAP filter", options = ["Off", "With trend", "Against trend"], group = grp9)
+m9Confl   = input.float(0, "Confluence: another level within (x ATR, 0 = off)", minval = 0, step = 0.25, group = grp9)
+m9VrMin   = input.float(1.2, "Volatility regime: min ratio (0 = off)", minval = 0, step = 0.05, group = grp9)
+m9VrMax   = input.float(99, "Volatility regime: max ratio (99 = off)", minval = 0, step = 0.05, group = grp9)
+
+grp10 = "Setup 10: Sweep long ON/PD/PW 1300-1545, vol >= 1"
+m10On      = input.bool(true, "Enable this setup", group = grp10)
+m10Setup   = input.string("Sweep & Reclaim (reversal)", "Setup type", options = ["Sweep & Reclaim (reversal)", "Breakout (momentum)", "Breakout + Retest (limit)", "Fade first touch (limit)"], group = grp10)
+m10ON      = input.bool(true, "Overnight levels (ONH/ONL)", inline = "lv10", group = grp10)
+m10PD      = input.bool(true, "Prev day (PDH/PDL)", inline = "lv10", group = grp10)
+m10PW      = input.bool(true, "Prev week (PWH/PWL)", inline = "lv10", group = grp10)
+m10Dir     = input.string("Long only", "Direction", options = ["Both", "Long only", "Short only"], group = grp10)
+m10Fresh   = input.bool(true, "Level must be fresh", group = grp10)
+m10Max     = input.int(2, "Max trades per day (this setup)", minval = 1, group = grp10)
+m10Win     = input.session("1300-1545", "Entry window", group = grp10)
+m10Flat    = input.int(1555, "Flatten at (HHMM)", minval = 0, maxval = 2359, group = grp10)
+m10MinDep  = input.float(0, "Sweep: min depth (x ATR)", minval = 0, step = 0.05, group = grp10)
+m10MaxDep  = input.float(3, "Sweep: max depth (x ATR)", minval = 0, step = 0.25, group = grp10)
+m10RclN    = input.int(2, "Sweep: bars allowed to reclaim", minval = 1, group = grp10)
+m10Rej     = input.bool(false, "Sweep: require rejection candle", group = grp10)
+m10Buf     = input.float(0, "Close-through / reclaim buffer (x ATR)", minval = 0, step = 0.05, group = grp10)
+m10RtN     = input.int(12, "Limit order valid for (bars)", minval = 1, group = grp10)
+m10RtOff   = input.float(0, "Limit offset from level (x ATR, + = deeper)", step = 0.05, group = grp10)
+m10Stop    = input.string("Beyond sweep/bar extreme", "Stop type", options = ["Beyond sweep/bar extreme", "ATR from entry", "ATR from level"], group = grp10)
+m10StopK   = input.float(0.25, "Stop buffer / distance (x ATR)", minval = 0, step = 0.05, group = grp10)
+m10MinStop = input.float(0, "Min stop (points)", minval = 0, group = grp10)
+m10MaxStop = input.float(100000, "Max stop (points), skip if wider", minval = 0, group = grp10)
+m10Tgt     = input.string("R multiple", "Target type", options = ["R multiple", "Opposite level", "R multiple capped at opposite level"], group = grp10)
+m10RR      = input.float(2, "Reward : Risk", minval = 0.1, step = 0.25, group = grp10)
+m10MinRR   = input.float(0, "Min reward:risk to take trade (0 = off)", minval = 0, step = 0.25, group = grp10)
+m10BE      = input.float(0, "Breakeven at +R (0 = off)", minval = 0, step = 0.25, group = grp10)
+m10Trail   = input.float(0, "Trail after breakeven (x ATR, 0 = off)", minval = 0, step = 0.25, group = grp10)
+m10MaxBars = input.int(0, "Max bars in trade (0 = off)", minval = 0, group = grp10)
+m10Trend   = input.string("Off", "Trend filter (EMA)", options = ["Off", "With trend", "Against trend"], group = grp10)
+m10Vwap    = input.string("Off", "VWAP filter", options = ["Off", "With trend", "Against trend"], group = grp10)
+m10Confl   = input.float(0, "Confluence: another level within (x ATR, 0 = off)", minval = 0, step = 0.25, group = grp10)
+m10VrMin   = input.float(1, "Volatility regime: min ratio (0 = off)", minval = 0, step = 0.05, group = grp10)
+m10VrMax   = input.float(99, "Volatility regime: max ratio (99 = off)", minval = 0, step = 0.05, group = grp10)
+
+grp11 = "Setup 11: Break PD/PW 1800-2200, vol <= 0.8"
+m11On      = input.bool(true, "Enable this setup", group = grp11)
+m11Setup   = input.string("Breakout (momentum)", "Setup type", options = ["Sweep & Reclaim (reversal)", "Breakout (momentum)", "Breakout + Retest (limit)", "Fade first touch (limit)"], group = grp11)
+m11ON      = input.bool(false, "Overnight levels (ONH/ONL)", inline = "lv11", group = grp11)
+m11PD      = input.bool(true, "Prev day (PDH/PDL)", inline = "lv11", group = grp11)
+m11PW      = input.bool(true, "Prev week (PWH/PWL)", inline = "lv11", group = grp11)
+m11Dir     = input.string("Both", "Direction", options = ["Both", "Long only", "Short only"], group = grp11)
+m11Fresh   = input.bool(true, "Level must be fresh", group = grp11)
+m11Max     = input.int(2, "Max trades per day (this setup)", minval = 1, group = grp11)
+m11Win     = input.session("1800-2200", "Entry window", group = grp11)
+m11Flat    = input.int(925, "Flatten at (HHMM)", minval = 0, maxval = 2359, group = grp11)
+m11MinDep  = input.float(0, "Sweep: min depth (x ATR)", minval = 0, step = 0.05, group = grp11)
+m11MaxDep  = input.float(3, "Sweep: max depth (x ATR)", minval = 0, step = 0.25, group = grp11)
+m11RclN    = input.int(3, "Sweep: bars allowed to reclaim", minval = 1, group = grp11)
+m11Rej     = input.bool(false, "Sweep: require rejection candle", group = grp11)
+m11Buf     = input.float(0, "Close-through / reclaim buffer (x ATR)", minval = 0, step = 0.05, group = grp11)
+m11RtN     = input.int(12, "Limit order valid for (bars)", minval = 1, group = grp11)
+m11RtOff   = input.float(0, "Limit offset from level (x ATR, + = deeper)", step = 0.05, group = grp11)
+m11Stop    = input.string("ATR from level", "Stop type", options = ["Beyond sweep/bar extreme", "ATR from entry", "ATR from level"], group = grp11)
+m11StopK   = input.float(0.5, "Stop buffer / distance (x ATR)", minval = 0, step = 0.05, group = grp11)
+m11MinStop = input.float(0, "Min stop (points)", minval = 0, group = grp11)
+m11MaxStop = input.float(100000, "Max stop (points), skip if wider", minval = 0, group = grp11)
+m11Tgt     = input.string("R multiple", "Target type", options = ["R multiple", "Opposite level", "R multiple capped at opposite level"], group = grp11)
+m11RR      = input.float(2, "Reward : Risk", minval = 0.1, step = 0.25, group = grp11)
+m11MinRR   = input.float(0, "Min reward:risk to take trade (0 = off)", minval = 0, step = 0.25, group = grp11)
+m11BE      = input.float(0, "Breakeven at +R (0 = off)", minval = 0, step = 0.25, group = grp11)
+m11Trail   = input.float(0, "Trail after breakeven (x ATR, 0 = off)", minval = 0, step = 0.25, group = grp11)
+m11MaxBars = input.int(0, "Max bars in trade (0 = off)", minval = 0, group = grp11)
+m11Trend   = input.string("With trend", "Trend filter (EMA)", options = ["Off", "With trend", "Against trend"], group = grp11)
+m11Vwap    = input.string("Off", "VWAP filter", options = ["Off", "With trend", "Against trend"], group = grp11)
+m11Confl   = input.float(0, "Confluence: another level within (x ATR, 0 = off)", minval = 0, step = 0.25, group = grp11)
+m11VrMin   = input.float(0, "Volatility regime: min ratio (0 = off)", minval = 0, step = 0.05, group = grp11)
+m11VrMax   = input.float(0.8, "Volatility regime: max ratio (99 = off)", minval = 0, step = 0.05, group = grp11)
+
+// ═══════════════════════════ LEVELS (same logic as Key H/L Levels) ═══════════════════════════
+type Tracker
+    float hi
+    float lo
+    bool  valid = false
+
+method begin(Tracker t) =>
+    t.hi    := high
+    t.lo    := low
+    t.valid := bar_index > 0
+
+method update(Tracker t) =>
+    t.hi := math.max(t.hi, high)
+    t.lo := math.min(t.lo, low)
+
+var Tracker onT  = Tracker.new()
+var Tracker dayT = Tracker.new()
+var Tracker wkT  = Tracker.new()
+var float onH = na
+var float onL = na
+var float pdH = na
+var float pdL = na
+var float pwH = na
+var float pwL = na
+
+inON = not na(time(timeframe.period, onSess, tz))
+if inON and not inON[1]
+    onT.begin()
+else if inON
+    onT.update()
+if not inON and inON[1] and onT.valid
+    onH := onT.hi
+    onL := onT.lo
+
+inDay = not na(time(timeframe.period, daySess, tz))
+if inDay and not inDay[1]
+    dayT.begin()
+else if inDay
+    dayT.update()
+if not inDay and inDay[1] and dayT.valid
+    pdH := dayT.hi
+    pdL := dayT.lo
+
+if timeframe.change("W")
+    if wkT.valid
+        pwH := wkT.hi
+        pwL := wkT.lo
+    wkT.begin()
+else
+    wkT.update()
+
+// volatility regime from completed day sessions
+var array<float> dayRng  = array.new<float>()
+var array<float> datrArr = array.new<float>()
+var float datr = na
+var float vr   = na
+if not inDay and inDay[1] and dayT.valid
+    array.push(dayRng, dayT.hi - dayT.lo)
+    if array.size(dayRng) > vrDays
+        array.shift(dayRng)
+    if array.size(dayRng) >= math.min(5, vrDays)
+        datr := array.avg(dayRng)
+        array.push(datrArr, datr)
+        if array.size(datrArr) > vrLong
+            array.shift(datrArr)
+        vr := array.size(datrArr) >= math.min(20, vrLong) ? datr / array.avg(datrArr) : na
+f_vrD() =>
+    rngD = ta.sma(high - low, vrDays)
+    vD   = rngD / ta.sma(rngD, vrLong)
+    vD[1]
+vrDaily = request.security(syminfo.tickerid, "D", f_vrD(), lookahead = barmerge.lookahead_on)
+vrUse = vrSrc == "Daily bars" ? vrDaily : vr
+
+// ═══════════════════════════ HELPERS ═══════════════════════════
+atr     = ta.atr(atrLen)
+emaT    = ta.ema(close, emaLen)
+nyMin   = hour(time, tz) * 60 + minute(time, tz)
+smNow   = (nyMin - 1080 + 1440) % 1440
+rthStart = nyMin >= 570 and (nyMin[1] < 570 or nyMin[1] >= 1080 or nyMin < nyMin[1])
+var float pv = 0.0
+var float vv = 0.0
+if rthStart
+    pv := 0.0
+    vv := 0.0
+pv += hlc3 * volume
+vv += volume
+vwapR = vv > 0 ? pv / vv : close
+tick  = syminfo.mintick
+f_rt(float x) => math.round(x / syminfo.mintick) * syminfo.mintick
+f_min(string s, int a) => int(str.tonumber(str.substring(s, a, a + 2)) * 60 + str.tonumber(str.substring(s, a + 2, a + 4)))
+f_hm(int x) => int(x / 100) * 60 + x % 100
+f_mode(string s) => s == "Sweep & Reclaim (reversal)" ? 0 : s == "Breakout (momentum)" ? 1 : s == "Breakout + Retest (limit)" ? 2 : 3
+f_stop(string s) => s == "Beyond sweep/bar extreme" ? 0 : s == "ATR from entry" ? 1 : 2
+f_tgt(string s) => s == "R multiple" ? 0 : s == "Opposite level" ? 1 : 3
+f_dir(string s) => s == "Both" ? 0 : s == "Long only" ? 1 : -1
+f_flt(string s) => s == "Off" ? 0 : s == "With trend" ? 1 : -1
+
+dw = dayofweek(time_tradingday, "UTC")
+dowOK = (dw == dayofweek.monday and dMon) or (dw == dayofweek.tuesday and dTue) or (dw == dayofweek.wednesday and dWed) or (dw == dayofweek.thursday and dThu) or (dw == dayofweek.friday and dFri)
+dateOK = not useDate or (time >= dFrom and time <= dTo)
+
+// ═══════════════════════════ SETUP OBJECTS ═══════════════════════════
+type Mod
+    int    id
+    string tag
+    bool   on
+    int    mode
+    bool   useON
+    bool   usePD
+    bool   usePW
+    int    dirN
+    bool   fresh
+    int    maxTrd
+    int    flatMin
+    int    wStart
+    float  minDep
+    float  maxDep
+    int    rclN
+    bool   rej
+    float  buf
+    int    rtN
+    float  rtOff
+    int    stopT
+    float  stopK
+    float  minStop
+    float  maxStop
+    int    tgtT
+    float  rr
+    float  minRR
+    float  beR
+    float  trailA
+    int    maxBars
+    int    trendN
+    int    vwapN
+    float  confl
+    float  vrMin
+    float  vrMax
+    array<int>   st
+    array<float> swExt
+    array<int>   swBar
+    array<float> prevL
+    int    trades
+
+var Mod mod1 = Mod.new(1, "Fade ON/PD/PW 0930", m1On, f_mode(m1Setup), m1ON, m1PD, m1PW, f_dir(m1Dir), m1Fresh, m1Max,
+     f_hm(m1Flat), f_min(m1Win, 0), m1MinDep, m1MaxDep, m1RclN, m1Rej, m1Buf, m1RtN, m1RtOff, f_stop(m1Stop), m1StopK,
+     m1MinStop, m1MaxStop, f_tgt(m1Tgt), m1RR, m1MinRR, m1BE, m1Trail, m1MaxBars, f_flt(m1Trend), f_flt(m1Vwap),
+     m1Confl, m1VrMin, m1VrMax, array.new<int>(6, 0), array.new<float>(6, na), array.new<int>(6, 0), array.new<float>(6, na), 0)
+w1 = not na(time(timeframe.period, m1Win, tz))
+var Mod mod2 = Mod.new(2, "Break ON/PD/PW 1130", m2On, f_mode(m2Setup), m2ON, m2PD, m2PW, f_dir(m2Dir), m2Fresh, m2Max,
+     f_hm(m2Flat), f_min(m2Win, 0), m2MinDep, m2MaxDep, m2RclN, m2Rej, m2Buf, m2RtN, m2RtOff, f_stop(m2Stop), m2StopK,
+     m2MinStop, m2MaxStop, f_tgt(m2Tgt), m2RR, m2MinRR, m2BE, m2Trail, m2MaxBars, f_flt(m2Trend), f_flt(m2Vwap),
+     m2Confl, m2VrMin, m2VrMax, array.new<int>(6, 0), array.new<float>(6, na), array.new<int>(6, 0), array.new<float>(6, na), 0)
+w2 = not na(time(timeframe.period, m2Win, tz))
+var Mod mod3 = Mod.new(3, "Retest ON/PD/PW 1300", m3On, f_mode(m3Setup), m3ON, m3PD, m3PW, f_dir(m3Dir), m3Fresh, m3Max,
+     f_hm(m3Flat), f_min(m3Win, 0), m3MinDep, m3MaxDep, m3RclN, m3Rej, m3Buf, m3RtN, m3RtOff, f_stop(m3Stop), m3StopK,
+     m3MinStop, m3MaxStop, f_tgt(m3Tgt), m3RR, m3MinRR, m3BE, m3Trail, m3MaxBars, f_flt(m3Trend), f_flt(m3Vwap),
+     m3Confl, m3VrMin, m3VrMax, array.new<int>(6, 0), array.new<float>(6, na), array.new<int>(6, 0), array.new<float>(6, na), 0)
+w3 = not na(time(timeframe.period, m3Win, tz))
+var Mod mod4 = Mod.new(4, "Fade ON/PD/PW 0930", m4On, f_mode(m4Setup), m4ON, m4PD, m4PW, f_dir(m4Dir), m4Fresh, m4Max,
+     f_hm(m4Flat), f_min(m4Win, 0), m4MinDep, m4MaxDep, m4RclN, m4Rej, m4Buf, m4RtN, m4RtOff, f_stop(m4Stop), m4StopK,
+     m4MinStop, m4MaxStop, f_tgt(m4Tgt), m4RR, m4MinRR, m4BE, m4Trail, m4MaxBars, f_flt(m4Trend), f_flt(m4Vwap),
+     m4Confl, m4VrMin, m4VrMax, array.new<int>(6, 0), array.new<float>(6, na), array.new<int>(6, 0), array.new<float>(6, na), 0)
+w4 = not na(time(timeframe.period, m4Win, tz))
+var Mod mod5 = Mod.new(5, "FadeL ON 0930", m5On, f_mode(m5Setup), m5ON, m5PD, m5PW, f_dir(m5Dir), m5Fresh, m5Max,
+     f_hm(m5Flat), f_min(m5Win, 0), m5MinDep, m5MaxDep, m5RclN, m5Rej, m5Buf, m5RtN, m5RtOff, f_stop(m5Stop), m5StopK,
+     m5MinStop, m5MaxStop, f_tgt(m5Tgt), m5RR, m5MinRR, m5BE, m5Trail, m5MaxBars, f_flt(m5Trend), f_flt(m5Vwap),
+     m5Confl, m5VrMin, m5VrMax, array.new<int>(6, 0), array.new<float>(6, na), array.new<int>(6, 0), array.new<float>(6, na), 0)
+w5 = not na(time(timeframe.period, m5Win, tz))
+var Mod mod6 = Mod.new(6, "Fade ON/PD 0930", m6On, f_mode(m6Setup), m6ON, m6PD, m6PW, f_dir(m6Dir), m6Fresh, m6Max,
+     f_hm(m6Flat), f_min(m6Win, 0), m6MinDep, m6MaxDep, m6RclN, m6Rej, m6Buf, m6RtN, m6RtOff, f_stop(m6Stop), m6StopK,
+     m6MinStop, m6MaxStop, f_tgt(m6Tgt), m6RR, m6MinRR, m6BE, m6Trail, m6MaxBars, f_flt(m6Trend), f_flt(m6Vwap),
+     m6Confl, m6VrMin, m6VrMax, array.new<int>(6, 0), array.new<float>(6, na), array.new<int>(6, 0), array.new<float>(6, na), 0)
+w6 = not na(time(timeframe.period, m6Win, tz))
+var Mod mod7 = Mod.new(7, "Retest ON/PD/PW 1300", m7On, f_mode(m7Setup), m7ON, m7PD, m7PW, f_dir(m7Dir), m7Fresh, m7Max,
+     f_hm(m7Flat), f_min(m7Win, 0), m7MinDep, m7MaxDep, m7RclN, m7Rej, m7Buf, m7RtN, m7RtOff, f_stop(m7Stop), m7StopK,
+     m7MinStop, m7MaxStop, f_tgt(m7Tgt), m7RR, m7MinRR, m7BE, m7Trail, m7MaxBars, f_flt(m7Trend), f_flt(m7Vwap),
+     m7Confl, m7VrMin, m7VrMax, array.new<int>(6, 0), array.new<float>(6, na), array.new<int>(6, 0), array.new<float>(6, na), 0)
+w7 = not na(time(timeframe.period, m7Win, tz))
+var Mod mod8 = Mod.new(8, "BreakS PD/PW 0200", m8On, f_mode(m8Setup), m8ON, m8PD, m8PW, f_dir(m8Dir), m8Fresh, m8Max,
+     f_hm(m8Flat), f_min(m8Win, 0), m8MinDep, m8MaxDep, m8RclN, m8Rej, m8Buf, m8RtN, m8RtOff, f_stop(m8Stop), m8StopK,
+     m8MinStop, m8MaxStop, f_tgt(m8Tgt), m8RR, m8MinRR, m8BE, m8Trail, m8MaxBars, f_flt(m8Trend), f_flt(m8Vwap),
+     m8Confl, m8VrMin, m8VrMax, array.new<int>(6, 0), array.new<float>(6, na), array.new<int>(6, 0), array.new<float>(6, na), 0)
+w8 = not na(time(timeframe.period, m8Win, tz))
+var Mod mod9 = Mod.new(9, "Sweep PD/PW 1800", m9On, f_mode(m9Setup), m9ON, m9PD, m9PW, f_dir(m9Dir), m9Fresh, m9Max,
+     f_hm(m9Flat), f_min(m9Win, 0), m9MinDep, m9MaxDep, m9RclN, m9Rej, m9Buf, m9RtN, m9RtOff, f_stop(m9Stop), m9StopK,
+     m9MinStop, m9MaxStop, f_tgt(m9Tgt), m9RR, m9MinRR, m9BE, m9Trail, m9MaxBars, f_flt(m9Trend), f_flt(m9Vwap),
+     m9Confl, m9VrMin, m9VrMax, array.new<int>(6, 0), array.new<float>(6, na), array.new<int>(6, 0), array.new<float>(6, na), 0)
+w9 = not na(time(timeframe.period, m9Win, tz))
+var Mod mod10 = Mod.new(10, "SweepL ON/PD/PW 1300", m10On, f_mode(m10Setup), m10ON, m10PD, m10PW, f_dir(m10Dir), m10Fresh, m10Max,
+     f_hm(m10Flat), f_min(m10Win, 0), m10MinDep, m10MaxDep, m10RclN, m10Rej, m10Buf, m10RtN, m10RtOff, f_stop(m10Stop), m10StopK,
+     m10MinStop, m10MaxStop, f_tgt(m10Tgt), m10RR, m10MinRR, m10BE, m10Trail, m10MaxBars, f_flt(m10Trend), f_flt(m10Vwap),
+     m10Confl, m10VrMin, m10VrMax, array.new<int>(6, 0), array.new<float>(6, na), array.new<int>(6, 0), array.new<float>(6, na), 0)
+w10 = not na(time(timeframe.period, m10Win, tz))
+var Mod mod11 = Mod.new(11, "Break PD/PW 1800", m11On, f_mode(m11Setup), m11ON, m11PD, m11PW, f_dir(m11Dir), m11Fresh, m11Max,
+     f_hm(m11Flat), f_min(m11Win, 0), m11MinDep, m11MaxDep, m11RclN, m11Rej, m11Buf, m11RtN, m11RtOff, f_stop(m11Stop), m11StopK,
+     m11MinStop, m11MaxStop, f_tgt(m11Tgt), m11RR, m11MinRR, m11BE, m11Trail, m11MaxBars, f_flt(m11Trend), f_flt(m11Vwap),
+     m11Confl, m11VrMin, m11VrMax, array.new<int>(6, 0), array.new<float>(6, na), array.new<int>(6, 0), array.new<float>(6, na), 0)
+w11 = not na(time(timeframe.period, m11Win, tz))
+NMODS = 11
+var array<Mod> mods = array.from(mod1, mod2, mod3, mod4, mod5, mod6, mod7, mod8, mod9, mod10, mod11)
+wins = array.from(w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11)
+
+// one setup's signal logic (same as the single-setup strategies). Returns:
+// [fire, isLimit, dir, price (limit price or 0), stop, target, level index]
+method scan(Mod m, bool inWin, array<float> lv, bool canTrade) =>
+    bool  fFire = false
+    bool  fLim  = false
+    int   fDir  = 0
+    float fPx   = 0.0
+    float fStp  = na
+    float fTgt  = na
+    int   fK    = -1
+    bool vrOK = (m.vrMin <= 0 and m.vrMax >= 99) or (not na(vrUse) and vrUse >= m.vrMin and vrUse <= m.vrMax)
+    if m.on and inWin and vrOK and atr > 0
+        fam = array.from(m.useON, m.useON, m.usePD, m.usePD, m.usePW, m.usePW)
+        for k = 0 to 5
+            float L = array.get(lv, k)
+            if not array.get(fam, k) or na(L)
+                continue
+            int s = array.get(m.st, k)
+            if s == 3
+                continue
+            bool isHigh = k % 2 == 0
+            int sdir = m.mode == 0 or m.mode == 3 ? (isHigh ? -1 : 1) : (isHigh ? 1 : -1)
+            if m.dirN != 0 and sdir != m.dirN
+                continue
+            if s == 0
+                bool near = isHigh ? close < L : close > L
+                array.set(m.st, k, near ? 1 : m.fresh ? 3 : 0)
+                continue
+            if not canTrade
+                continue
+            if m.trades >= m.maxTrd
+                continue
+            bool fire = false
+            float stp = na
+            if m.mode == 0
+                if s == 1
+                    float penD = isHigh ? high - L : L - low
+                    if penD > m.minDep * atr and penD > 0
+                        array.set(m.st, k, 2)
+                        array.set(m.swBar, k, bar_index)
+                        array.set(m.swExt, k, isHigh ? high : low)
+                        s := 2
+                if s == 2
+                    float ext = array.get(m.swExt, k)
+                    ext := isHigh ? math.max(ext, high) : math.min(ext, low)
+                    array.set(m.swExt, k, ext)
+                    float depth = isHigh ? ext - L : L - ext
+                    if depth > m.maxDep * atr or bar_index - array.get(m.swBar, k) >= m.rclN
+                        array.set(m.st, k, 3)
+                        continue
+                    bool rec = isHigh ? close < L - m.buf * atr : close > L + m.buf * atr
+                    if m.rej and high > low
+                        if isHigh and (close - low) / (high - low) > 0.5
+                            rec := false
+                        if not isHigh and (high - close) / (high - low) > 0.5
+                            rec := false
+                    if rec
+                        fire := true
+                        stp := m.stopT == 0 ? (isHigh ? ext + m.stopK * atr : ext - m.stopK * atr) : m.stopT == 1 ? close - sdir * m.stopK * atr : L - sdir * m.stopK * atr
+            else if m.mode == 1 or m.mode == 2
+                if s == 1
+                    bool brk = isHigh ? close > L + m.buf * atr : close < L - m.buf * atr
+                    if brk
+                        fire := true
+                        if m.mode == 1
+                            stp := m.stopT == 0 ? (isHigh ? low - m.stopK * atr : high + m.stopK * atr) : m.stopT == 1 ? close - sdir * m.stopK * atr : L - sdir * m.stopK * atr
+                        else
+                            array.set(m.st, k, 2)
+            else
+                if s == 1
+                    fire := true
+            if not fire
+                continue
+            if m.trendN != 0
+                bool up = close > emaT
+                if (m.trendN > 0 and ((sdir > 0 and not up) or (sdir < 0 and up))) or (m.trendN < 0 and ((sdir > 0 and up) or (sdir < 0 and not up)))
+                    array.set(m.st, k, 3)
+                    continue
+            if m.vwapN != 0
+                bool above = close > vwapR
+                if (m.vwapN > 0 and ((sdir > 0 and not above) or (sdir < 0 and above))) or (m.vwapN < 0 and ((sdir > 0 and above) or (sdir < 0 and not above)))
+                    array.set(m.st, k, 3)
+                    continue
+            if m.confl > 0
+                bool found = false
+                for j = 0 to 5
+                    float Lj = array.get(lv, j)
+                    if j != k and not na(Lj) and math.abs(Lj - L) <= m.confl * atr
+                        found := true
+                if not found
+                    array.set(m.st, k, 3)
+                    continue
+            float opp = na
+            if (m.tgtT == 1 or m.tgtT == 3) and (m.mode == 0 or m.mode == 3)
+                opp := array.get(lv, isHigh ? k + 1 : k - 1)
+            array.set(m.st, k, 3)
+            if m.mode == 0 or m.mode == 1
+                float sd = math.abs(close - stp)
+                if sd < m.minStop
+                    stp := close - sdir * m.minStop
+                    sd := m.minStop
+                if sd > m.maxStop
+                    continue
+                float rrT = close + sdir * m.rr * sd
+                float tg = m.tgtT == 1 and not na(opp) ? opp : m.tgtT == 3 and not na(opp) ? (sdir > 0 ? math.min(rrT, opp) : math.max(rrT, opp)) : rrT
+                if m.minRR > 0 and math.abs(tg - close) < m.minRR * sd
+                    continue
+                fFire := true
+                fDir := sdir
+                fStp := f_rt(stp)
+                fTgt := f_rt(tg)
+                fK := k
+            else
+                float lp = m.mode == 2 ? L + sdir * m.rtOff * atr : L - sdir * m.rtOff * atr
+                float sp = lp - sdir * m.stopK * atr
+                float sd = math.abs(lp - sp)
+                if sd < m.minStop
+                    sp := lp - sdir * m.minStop
+                    sd := m.minStop
+                if sd > m.maxStop
+                    continue
+                float rrT = lp + sdir * m.rr * sd
+                float tg = m.tgtT == 1 and not na(opp) ? opp : m.tgtT == 3 and not na(opp) ? (sdir > 0 ? math.min(rrT, opp) : math.max(rrT, opp)) : rrT
+                if m.minRR > 0 and math.abs(tg - lp) < m.minRR * sd
+                    continue
+                fFire := true
+                fLim := true
+                fDir := sdir
+                fPx := f_rt(lp)
+                fStp := f_rt(sp)
+                fTgt := f_rt(tg)
+                fK := k
+            break
+    [fFire, fLim, fDir, fPx, fStp, fTgt, fK]
+
+// ═══════════════════════════ STATE ═══════════════════════════
+var int    tradesAll = 0
+var int    lastCount = 0
+var float  stopPx  = na
+var float  tgtPx   = na
+var float  entRisk = na
+var bool   beDone  = false
+var int    entBar  = na
+var int    limExp  = na
+var bool   limOn   = false
+var string limId   = ""
+var string curId   = ""
+var int    actMod  = 0      // index of the setup that owns the open position / working order
+var int    pendMod = 0
+
+lv = array.from(onH, onL, pdH, pdL, pwH, pwL)
+newDay = timeframe.change("D")
+if newDay
+    tradesAll := 0
+for m in mods
+    if newDay
+        m.trades := 0
+        for k = 0 to 5
+            array.set(m.st, k, 0)
+    for k = 0 to 5
+        float L = array.get(lv, k)
+        float P = array.get(m.prevL, k)
+        if (na(L) != na(P)) or (not na(L) and L != P)
+            array.set(m.st, k, 0)
+            array.set(m.prevL, k, L)
+
+// count fills (entries) for the per-day limits
+cnt = strategy.closedtrades + strategy.opentrades
+if cnt > lastCount
+    tradesAll += cnt - lastCount
+    Mod pm = array.get(mods, pendMod)
+    pm.trades := pm.trades + (cnt - lastCount)
+    actMod := pendMod
+    limOn := false
+lastCount := cnt
+
+if strategy.position_size != 0 and (strategy.position_size[1] == 0 or cnt > nz(cnt[1]))
+    entRisk := math.abs(strategy.position_avg_price - stopPx)
+    beDone  := false
+    entBar  := bar_index
+
+// ═══════════════════════════ MANAGEMENT (bar close) ═══════════════════════════
+pos = strategy.position_size
+closeNext = false
+if pos != 0 and not na(entRisk)
+    Mod am = array.get(mods, actMod)
+    ep = strategy.position_avg_price
+    if am.beR > 0 and not beDone
+        if (pos > 0 and high >= ep + am.beR * entRisk) or (pos < 0 and low <= ep - am.beR * entRisk)
+            stopPx := ep + math.sign(pos) * tick
+            beDone := true
+    if am.trailA > 0 and beDone
+        if pos > 0
+            stopPx := math.max(stopPx, close - am.trailA * atr)
+        else
+            stopPx := math.min(stopPx, close + am.trailA * atr)
+    strategy.exit("X", from_entry = curId, stop = stopPx, limit = tgtPx)
+    smFlat = (am.flatMin - 1080 + 1440) % 1440
+    smWin  = (am.wStart - 1080 + 1440) % 1440
+    if (smNow >= smFlat and smNow >= smWin) or (am.maxBars > 0 and bar_index - entBar + 1 >= am.maxBars)
+        strategy.close_all(comment = "time")
+        closeNext := true
+
+if limOn and bar_index >= limExp
+    strategy.cancel(limId)
+    limOn := false
+
+// ═══════════════════════════ SIGNALS ═══════════════════════════
+bool placed = false
+for [i, m] in mods
+    bool canTrade = strategy.position_size == 0 and not limOn and not closeNext and not placed and tradesAll < maxAll
+    [fire, isLim, sdir, lp, sp, tg, kL] = m.scan(array.get(wins, i) and dowOK and dateOK, lv, canTrade)
+    if fire
+        string id = "S" + str.tostring(m.id) + (sdir > 0 ? " Long" : " Short")
+        string cm = m.tag + " " + array.get(array.from("ONH", "ONL", "PDH", "PDL", "PWH", "PWL"), kL)
+        stopPx  := sp
+        tgtPx   := tg
+        curId   := id
+        pendMod := i
+        if isLim
+            strategy.entry(id, sdir > 0 ? strategy.long : strategy.short, limit = lp, comment = cm)
+            limId  := id
+            limOn  := true
+            limExp := bar_index + m.rtN
+        else
+            strategy.entry(id, sdir > 0 ? strategy.long : strategy.short, comment = cm)
+        strategy.exit("X", from_entry = id, stop = stopPx, limit = tgtPx)
+        placed := true
+
+// ═══════════════════════════ PLOTS ═══════════════════════════
+plot(showLv ? onH : na, "ONH", color = #FFEA00, style = plot.style_linebr)
+plot(showLv ? onL : na, "ONL", color = #2962FF, style = plot.style_linebr)
+plot(showLv ? pdH : na, "PDH", color = #FF9100, style = plot.style_linebr)
+plot(showLv ? pdL : na, "PDL", color = #00B0FF, style = plot.style_linebr)
+plot(showLv ? pwH : na, "PWH", color = #FF1744, style = plot.style_linebr)
+plot(showLv ? pwL : na, "PWL", color = #00E676, style = plot.style_linebr)
+plot(strategy.position_size != 0 ? stopPx : na, "Stop", color = color.red, style = plot.style_linebr, linewidth = 1)
+plot(strategy.position_size != 0 ? tgtPx : na, "Target", color = color.lime, style = plot.style_linebr, linewidth = 1)
+
+// ═══════════════════════════ RESULTS TABLE ═══════════════════════════
+var float eqPeak  = 0.0
+var float ddPeak  = 0.0
+var float eqLow   = 0.0
+var float oPeak   = 0.0
+var float oDD     = 0.0
+var float oLow    = 0.0
+var int   cLoss   = 0
+var int   maxCL   = 0
+var float bigLoss = 0.0
+var int   seen    = 0
+var int   firstT  = na
+var array<int>   mN   = array.new<int>(array.size(mods), 0)
+var array<float> mNet = array.new<float>(array.size(mods), 0.0)
+var array<float> mGP  = array.new<float>(array.size(mods), 0.0)
+var array<float> mGL  = array.new<float>(array.size(mods), 0.0)
+eq  = strategy.netprofit
+eqO = strategy.netprofit + strategy.openprofit
+eqPeak := math.max(eqPeak, eq)
+ddPeak := math.max(ddPeak, eqPeak - eq)
+eqLow  := math.min(eqLow, eq)
+oPeak  := math.max(oPeak, eqO)
+oDD    := math.max(oDD, oPeak - eqO)
+oLow   := math.min(oLow, eqO)
+if strategy.closedtrades > seen
+    for t = seen to strategy.closedtrades - 1
+        float pr = strategy.closedtrades.profit(t)
+        cLoss := pr < 0 ? cLoss + 1 : 0
+        maxCL := math.max(maxCL, cLoss)
+        bigLoss := math.min(bigLoss, pr)
+        if na(firstT)
+            firstT := strategy.closedtrades.entry_time(t)
+        string eid = strategy.closedtrades.entry_id(t)
+        int mi = int(str.tonumber(str.substring(eid, 1, str.pos(eid, " ")))) - 1
+        if mi >= 0 and mi < array.size(mods)
+            array.set(mN, mi, array.get(mN, mi) + 1)
+            array.set(mNet, mi, array.get(mNet, mi) + pr)
+            if pr > 0
+                array.set(mGP, mi, array.get(mGP, mi) + pr)
+            else
+                array.set(mGL, mi, array.get(mGL, mi) - pr)
+    seen := strategy.closedtrades
+
+f_pos(string p) =>
+    switch p
+        "Top Left"      => position.top_left
+        "Top Center"    => position.top_center
+        "Middle Right"  => position.middle_right
+        "Middle Left"   => position.middle_left
+        "Bottom Right"  => position.bottom_right
+        "Bottom Left"   => position.bottom_left
+        "Bottom Center" => position.bottom_center
+        => position.top_right
+f_size(string s) =>
+    switch s
+        "Tiny"   => size.tiny
+        "Normal" => size.normal
+        "Large"  => size.large
+        => size.small
+f_usd(float x) => (x < 0 ? "-$" : "$") + str.tostring(math.abs(x), "#,##0")
+
+var table tb = table.new(f_pos(tblPos), 2, 17 + NMODS, bgcolor = color.new(#131722, 10), border_color = color.new(#363A45, 0), border_width = 1, frame_color = color.new(#363A45, 0), frame_width = 1)
+if showTbl and barstate.islast
+    sz  = f_size(tblTxt)
+    nT  = strategy.closedtrades
+    gp  = strategy.grossprofit
+    gl  = strategy.grossloss
+    pf  = gl > 0 ? gp / gl : na
+    wr  = nT > 0 ? strategy.wintrades * 100.0 / nT : na
+    avg = nT > 0 ? strategy.netprofit / nT : na
+    aw  = strategy.wintrades > 0 ? gp / strategy.wintrades : na
+    al  = strategy.losstrades > 0 ? gl / strategy.losstrades : na
+    wks = na(firstT) ? na : (time - firstT) / (7 * 86400000.0)
+    col = strategy.netprofit >= 0 ? #26A69A : #EF5350
+    txt = color.new(color.white, 0)
+    hdr = color.new(#2A2E39, 0)
+    table.cell(tb, 0, 0, "NQ HF Combo | " + syminfo.ticker, text_color = txt, text_size = sz, bgcolor = hdr)
+    table.cell(tb, 1, 0, timeframe.period + "m  vol " + (na(vrUse) ? "-" : str.tostring(vrUse, "0.00")), text_color = txt, text_size = sz, bgcolor = hdr)
+    table.cell(tb, 0, 1, "Net P&L", text_color = txt, text_size = sz, text_halign = text.align_left)
+    table.cell(tb, 1, 1, f_usd(strategy.netprofit), text_color = col, text_size = sz)
+    table.cell(tb, 0, 2, "Profit factor", text_color = txt, text_size = sz, text_halign = text.align_left)
+    table.cell(tb, 1, 2, na(pf) ? "-" : str.tostring(pf, "0.00"), text_color = na(pf) ? txt : pf >= 1.5 ? #26A69A : pf >= 1 ? #FFB74D : #EF5350, text_size = sz)
+    table.cell(tb, 0, 3, "Trades", text_color = txt, text_size = sz, text_halign = text.align_left)
+    table.cell(tb, 1, 3, str.tostring(nT), text_color = txt, text_size = sz)
+    table.cell(tb, 0, 4, "Trades per week", text_color = txt, text_size = sz, text_halign = text.align_left)
+    table.cell(tb, 1, 4, na(wks) or wks <= 0 ? "-" : str.tostring(nT / wks, "0.0"), text_color = txt, text_size = sz)
+    table.cell(tb, 0, 5, "Win rate", text_color = txt, text_size = sz, text_halign = text.align_left)
+    table.cell(tb, 1, 5, na(wr) ? "-" : str.tostring(wr, "0.0") + "%", text_color = txt, text_size = sz)
+    table.cell(tb, 0, 6, "Avg trade", text_color = txt, text_size = sz, text_halign = text.align_left)
+    table.cell(tb, 1, 6, na(avg) ? "-" : f_usd(avg), text_color = txt, text_size = sz)
+    table.cell(tb, 0, 7, "Avg win / loss", text_color = txt, text_size = sz, text_halign = text.align_left)
+    table.cell(tb, 1, 7, (na(aw) ? "-" : f_usd(aw)) + " / " + (na(al) ? "-" : f_usd(al)), text_color = txt, text_size = sz)
+    table.cell(tb, 0, 8, "Max DD from peak", text_color = txt, text_size = sz, text_halign = text.align_left)
+    table.cell(tb, 1, 8, f_usd(-ddPeak), text_color = #EF5350, text_size = sz)
+    table.cell(tb, 0, 9, "Max DD from peak (open eq)", text_color = txt, text_size = sz, text_halign = text.align_left)
+    table.cell(tb, 1, 9, f_usd(-oDD), text_color = #EF5350, text_size = sz)
+    table.cell(tb, 0, 10, "Max DD below $0", text_color = txt, text_size = sz, text_halign = text.align_left)
+    table.cell(tb, 1, 10, eqLow < 0 ? f_usd(eqLow) : "never below 0", text_color = eqLow < 0 ? #EF5350 : #26A69A, text_size = sz)
+    table.cell(tb, 0, 11, "Max DD below $0 (open eq)", text_color = txt, text_size = sz, text_halign = text.align_left)
+    table.cell(tb, 1, 11, oLow < 0 ? f_usd(oLow) : "never below 0", text_color = oLow < 0 ? #EF5350 : #26A69A, text_size = sz)
+    table.cell(tb, 0, 12, "Net / Max DD", text_color = txt, text_size = sz, text_halign = text.align_left)
+    table.cell(tb, 1, 12, ddPeak > 0 ? str.tostring(strategy.netprofit / ddPeak, "0.00") : "-", text_color = txt, text_size = sz)
+    table.cell(tb, 0, 13, "Max consecutive losses", text_color = txt, text_size = sz, text_halign = text.align_left)
+    table.cell(tb, 1, 13, str.tostring(maxCL), text_color = txt, text_size = sz)
+    table.cell(tb, 0, 14, "Largest loss", text_color = txt, text_size = sz, text_halign = text.align_left)
+    table.cell(tb, 1, 14, f_usd(bigLoss), text_color = txt, text_size = sz)
+    table.cell(tb, 0, 15, "Open P&L", text_color = txt, text_size = sz, text_halign = text.align_left)
+    table.cell(tb, 1, 15, f_usd(strategy.openprofit), text_color = txt, text_size = sz)
+    table.cell(tb, 0, 16, "Since", text_color = txt, text_size = sz, text_halign = text.align_left)
+    table.cell(tb, 1, 16, na(firstT) ? "-" : str.format_time(firstT, "yyyy-MM-dd", tz), text_color = txt, text_size = sz)
+    if showMod
+        for [i, m] in mods
+            float g = array.get(mGL, i)
+            float mpf = g > 0 ? array.get(mGP, i) / g : na
+            table.cell(tb, 0, 17 + i, "S" + str.tostring(m.id) + " " + m.tag + (m.on ? "" : " (off)"), text_color = txt, text_size = sz, text_halign = text.align_left)
+            table.cell(tb, 1, 17 + i, str.tostring(array.get(mN, i)) + " | " + f_usd(array.get(mNet, i)) + " | PF " + (na(mpf) ? "-" : str.tostring(mpf, "0.00")), text_color = array.get(mNet, i) >= 0 ? #26A69A : #EF5350, text_size = sz)

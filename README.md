@@ -20,6 +20,8 @@ Highs use warm colours and lows use cool colours. Lines are solid and 2 px wide 
 
 ## Key H/L Level strategies for NQ and ES (`strategies/`)
 
+> **Looking for more trades?** The [high-frequency combos](#high-frequency-combos-last-5-years-strategieshigh_frequency) trade 4-6 times a week on the last 5 years of data. They are further down.
+
 Ten TradingView **strategies** built on the Key H/L Levels: overnight high/low (ONH/ONL), previous day high/low (PDH/PDL) and previous week high/low (PWH/PWL).
 They were researched on 10 years of 5-minute NQ and ES futures data (April 2016 to April 2026).
 Every one made money and has a profit factor of at least 1.5 after commission and slippage. Candidates that failed that bar, or failed the robustness checks below, were thrown away.
@@ -195,5 +197,151 @@ You can switch any file to another setup or market. For example, open the ES fil
 * **Caveat:** because September to November was mostly skipped, the backtest says little about autumn. To fill that gap, re-export from Databento using a continuous front-month symbol (for example `NQ.c.0` / `ES.c.0`), or use the fixed `load_databento.py` on the `claude-trader` branch of the same name, which keeps the highest-volume contract each day.
 * **Research code** (cleaner, engine, grids, Pine generator) is on the `claude/hl-levels-trading-strategies-sf1t7x` branch of `claude-trader` under `research/hl_levels/`.
 * Files here: `results/summary.csv` (all stats), `results/yearly_net.csv`, `results/trades/*.csv` (every backtest trade, to compare with TradingView's List of Trades) and `results/registry.json` (exact settings).
+
+<!-- HF-SECTION-START -->
+
+## High-frequency combos, last 5 years (`strategies/high_frequency/`)
+
+The ten strategies above trade 6-11 times a year each. These two trade **4-6 times a week**.
+
+**Short answer:** no single H/L level setup trades several times a week and keeps a profit factor of 1.5. So each of these strategies runs **11 setups inside one strategy**, one position at a time, with each setup switched on or off by the volatility regime. On the data they were built on (Dec 2021 to Apr 2026) both pass PF 1.5. On the 7 months they never saw (29 Apr to 2 Dec 2026) the PF fell to **1.34 (NQ)** and **1.20 (ES)**. Both still made money, but below the 1.5 target. NQ-HF is the stronger one. Treat both as candidates to paper-trade, not as proven.
+
+| Strategy | Setups | Trades / week | PF, all 5 years | PF Dec 2021-Nov 2024 | PF Dec 2024-Apr 2026 | **PF May-Dec 2026 (unseen)** | Net P&L | Max DD from peak | Max DD below $0 | Win % | Avg trade | Max losses in a row |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| NQ-HF | [NQ HF Combo](strategies/high_frequency/NQ_HF_11_Setup_Combo.pine) | 6.4 | **1.59** | 1.64 | 1.69 | **1.34** (195 trades, $43,140, 6.2/week) | $329,820 | -$15,620 | never | 38% | $234 | 13 |
+| ES-HF | [ES HF Combo](strategies/high_frequency/ES_HF_11_Setup_Combo.pine) | 3.8 | **1.75** | 1.88 | 1.82 | **1.20** (85 trades, $4,912, 2.7/week) | $116,715 | -$8,088 | -$810 | 53% | $146 | 8 |
+
+1 contract, same costs as above ($2.50 per side commission, 1 tick slippage, limit orders need a 1-tick trade-through). Trades per week counts weeks with data (see Data below).
+
+![high-frequency equity curves](results/high_frequency/equity_curves.png)
+
+**Net P&L by year ($, 1 contract):**
+
+| | 2021 (Dec) | 2022 | 2023 | 2024 | 2025 | 2026 |
+|---|---:|---:|---:|---:|---:|---:|
+| NQ-HF | +19.2k | +89.0k | +22.2k | +24.8k | +86.9k | +87.7k |
+| ES-HF | -260 | +30.2k | +14.4k | +13.5k | +40.0k | +18.8k |
+
+### How often vs how good
+
+![frequency vs profit factor](results/high_frequency/frequency_vs_pf.png)
+
+About 266k setting combinations per market were tested on single setups (sweep, breakout, retest and fade at ON/PD/PW levels, in every session window, with and without the volatility filter). The table shows the best one at each trading frequency, picked by its weaker PF of the two selection periods, and what the 20 best at that frequency did on the unseen months (median):
+
+| Trades / week | NQ best PF | NQ top 20: unseen PF | ES best PF | ES top 20: unseen PF |
+|---|---|---|---|---|
+| 0.5-1 | 3.07 | 1.52 | 1.92 | 0.89 |
+| 1-1.5 | 2.34 | 1.26 | 1.56 | 1.17 |
+| 1.5-2 | 1.84 | 0.73 | 1.47 | 0.76 |
+| 2-3 | 1.37 | 0.97 | 1.27 | 0.69 |
+| 3-4 | 1.24 | 0.95 | 1.15 | 1.23 |
+| 4-5 | 1.21 | 0.93 | 1.14 | 1.24 |
+| 5-6 | 1.14 | 1.01 | 1.07 | 1.14 |
+| 6-8 | 1.12 | 1.05 | 1.06 | 1.20 |
+
+Under 1.5 trades a week the best single setups reach PF 2-3 on NQ and 1.5-2 on ES. At 2-3 a week the best is 1.3-1.4, and at 4 or more a week it is 1.05-1.2, with unseen medians of 0.9-1.25. That is why the combos stack many setups that each trade 0.3-1.5 times a week.
+
+### The setups
+
+**Fade** = limit order at the level, against the move into it. **Break** = market order after a close through the level. **Retest** = after a break, limit order back at the broken level. **Sweep** = price runs past the level and closes back inside; trade the reversal. Times are New York. **vol** is the volatility ratio from above (14-day average day range / its 100-day average): some setups only trade when the market is busier than normal (vol >= 1), others only when it is quiet (vol <= 0.9). That two-way use of the filter is the main new idea here. On about 87% of days at least one setup is switched on. When the ratio sits between 0.9 and 1.0 (about 1 day in 7) none are.
+
+**NQ-HF** (`strategies/high_frequency/NQ_HF_11_Setup_Combo.pine`)
+
+| # | Setup | Trades | PF | Net | Unseen trades | Unseen net | Unseen PF |
+|---|---|---|---|---|---|---|---|
+| S1 | Fade ON/PD/PW 0930-1030, vol >= 1 | 334 | 1.62 | $80,410 | 54 | $2,740 | 1.07 |
+| S2 | Break ON/PD/PW 1130-1400, vol >= 1 | 182 | 1.57 | $85,170 | 23 | $1,240 | 1.05 |
+| S3 | Retest ON/PD/PW 1300-1545, vol <= 0.9 | 174 | 1.52 | $27,440 | 16 | $4,175 | 1.71 |
+| S4 | Fade ON/PD/PW 0930-1200, vol <= 0.8 | 170 | 1.27 | $9,685 | 22 | -$1,570 | 0.83 |
+| S5 | Fade long ON 0930-1030, vol <= 0.9 | 73 | 1.86 | $12,040 | 5 | $7,215 | no losses* |
+| S6 | Fade ON/PD 0930-1200, vol >= 1.1 | 79 | 1.67 | $19,425 | 13 | $7,240 | 2.24 |
+| S7 | Retest ON/PD/PW 1300-1545, vol >= 1 | 98 | 1.67 | $30,690 | 11 | $5,555 | 1.74 |
+| S8 | Break short PD/PW 0200-0800, vol >= 1 | 91 | 1.77 | $29,545 | 14 | $8,475 | 1.87 |
+| S9 | Sweep PD/PW 1800-2200, vol >= 1.2 | 73 | 1.35 | $10,350 | 13 | $1,945 | 1.20 |
+| S10 | Sweep long ON/PD/PW 1300-1545, vol >= 1 | 66 | 1.59 | $13,900 | 10 | $2,470 | 1.32 |
+| S11 | Break PD/PW 1800-2200, vol <= 0.8 | 67 | 1.96 | $11,165 | 14 | $3,655 | 2.53 |
+
+**ES-HF** (`strategies/high_frequency/ES_HF_11_Setup_Combo.pine`)
+
+| # | Setup | Trades | PF | Net | Unseen trades | Unseen net | Unseen PF |
+|---|---|---|---|---|---|---|---|
+| S1 | Fade PD 0930-1200, vol >= 1.2 | 86 | 2.02 | $16,282 | 9 | $2,718 | 2.67* |
+| S2 | Sweep PD/PW 1800-2200, vol >= 1 | 110 | 1.47 | $9,762 | 10 | -$3,200 | 0.35 |
+| S3 | Break PD 0000-0500, vol >= 1 | 103 | 1.69 | $10,522 | 8 | $848 | 1.48* |
+| S4 | Retest ON/PD 1130-1400, vol <= 0.9 | 113 | 1.50 | $7,922 | 20 | -$1,512 | 0.69 |
+| S5 | Fade short ON/PD/PW 1130-1400, vol >= 1.1 | 90 | 1.86 | $15,362 | 6 | $2,595 | 2.86* |
+| S6 | Break long ON 0930-1200, vol <= 0.8 | 69 | 1.64 | $15,592 | 8 | -$1,765 | 0.68* |
+| S7 | Retest short ON/PD 1300-1545, vol <= 0.9 | 74 | 1.28 | $3,605 | 15 | -$1,812 | 0.50 |
+| S8 | Retest short ON 1130-1400, vol >= 1 | 46 | 1.73 | $8,832 | 2 | -$835 | 0.00* |
+| S9 | Sweep long ON 0930-1030, vol >= 1.2 | 25 | 2.32 | $13,338 | 2 | $3,752 | no losses* |
+| S10 | Fade PD 1300-1545, vol >= 1.2 | 44 | 2.06 | $6,868 | 1 | $870 | no losses* |
+| S11 | Sweep short ON/PD 1300-1545, vol <= 0.8 | 42 | 2.80 | $8,628 | 4 | $3,255 | 8.36* |
+
+\* fewer than 10 trades, too few to judge. Each setup's full settings (stop, target, buffers, filters) are in its settings group and in `results/high_frequency/registry.json`.
+
+### Is the edge real? A walk-forward test of the method
+
+To check the method itself, the same combo search was run again using **only Dec 2021-Nov 2024**, then the combos it picked were scored on the later data:
+
+| Market | Target PF | Setups | Trades / week | PF 2022-24 (picked on) | PF Dec 2024-Apr 2026 | PF May-Dec 2026 |
+|---|---|---|---|---|---|---|
+| ES | 1.6 | 9 | 5.4 | 1.61 | 0.80 | 0.92 |
+| ES | 1.8 | 8 | 4.9 | 1.80 | 0.94 | 0.86 |
+| NQ | 1.6 | 9 | 6.7 | 1.60 | 0.88 | 1.13 |
+| NQ | 1.8 | 12 | 7.4 | 1.86 | 0.95 | 1.16 |
+
+Combos picked on one period alone fell from PF 1.6-1.9 to **0.80-0.95** on the next period and 0.86-1.16 on the one after. So most of the backtest PF of a combo found this way comes from picking the best of many tries, not from a lasting edge. The published combos came from the same search but had to pass on **two** periods instead of one: combo PF 1.6+ (NQ) / 1.8+ (ES) in both Dec 2021-Nov 2024 and Dec 2024-Apr 2026, every setup PF 1.4+ (NQ) / 1.5+ (ES) on its own in both, and PF 1.0+ in each year 2022-2025. Unlike the one-period picks, their unseen PF stayed above 1 (1.34 and 1.20). But 7 months is a short test. **Expect live results well below the backtest PF.** Paper-trade first, and judge them on 2-3 months of live trades, not on the table.
+
+### Sanity check of the forward test
+
+One backtest trade was traced end to end to make sure the unseen-period test cannot see the future: NQ-HF setup S8 (Break short PD/PW 02:00-08:00), short at 02:45 on 2026-11-12 at 28,174.50, stopped at 04:25 for -$1,705.
+
+* **Data cut before the signal bar** (02:35): no trade, no order. **Cut at the signal bar** (02:40): the order is working. PDL, PWL, ATR and the volatility ratio on the cut data equal the full-data values exactly, so nothing after the bar leaks in.
+* **Cut at the entry and exit bars:** the same entry, stop and exit as the full run, and the trade is in the 11-setup combo too.
+* **Independent replay:** a separate plain-Python bar-by-bar replay (its own level, ATR and volatility code) reproduced **all 91** S8 trades with identical times and prices.
+* **Forward scoring:** a walk-forward combo scored on Dec 2024-Apr 2026 inside the full run and in a fresh run that starts in Nov 2024 gives the same 517 trades and the same PF (0.953).
+
+The check script is `research/hl_levels/fwd_check.py` on the `claude-trader` branch.
+
+### The first ten strategies on the new data
+
+The ten strategies above were built on data up to April 2026, with most September-November sessions skipped. On the new data they were re-run with their settings unchanged. Sep-Nov 2025 is now included, and May-Dec 2026 is data none of them ever saw:
+
+| # | Strategy | Trades (5 yrs) | PF (5 yrs) | PF Dec 2024-Apr 2026 | Sep-Nov 2025 net | Unseen trades | Unseen net | Unseen PF |
+|---|---|---|---|---|---|---|---|---|
+| NQ-1 | NQ ONL Dip-Buy | 72 | 2.50 | 3.40 (20) | -$5,145 (8) | 15 | -$1,860 | 0.84 |
+| NQ-2 | NQ PDH Sweep | 38 | 2.69 | 8.20 (8) | $2,060 (1) | 7 | $1,320 | 1.31* |
+| NQ-3 | NQ PM Retest | 54 | 2.32 | 2.18 (19) | $65 (5) | 7 | $1,200 | 1.17* |
+| NQ-4 | NQ PM Breakout | 43 | 2.56 | 3.40 (14) | $0 (0) | 4 | -$5,430 | 0.19* |
+| NQ-5 | NQ London Break | 59 | 2.04 | 2.05 (16) | $4,825 (4) | 8 | $1,410 | 1.29* |
+| NQ-6 | NQ Confl Break | 29 | 2.41 | 1.21 (7) | -$1,490 (4) | 3 | -$3,580 | 0.19* |
+| ES-1 | ES ON Sweep | 46 | 2.39 | 2.34 (20) | $1,382 (6) | 5 | $700 | 1.41* |
+| ES-2 | ES ONL Dip-Buy | 43 | 1.72 | 2.87 (17) | $2,880 (9) | 6 | -$1,892 | 0.67* |
+| ES-3 | ES ONL Retest | 50 | 1.90 | 3.57 (19) | $4,365 (7) | 4 | -$2,420 | 0.32* |
+| ES-4 | ES PM Breakout | 65 | 1.42 | 2.07 (30) | -$7,432 (9) | 7 | -$1,898 | 0.66* |
+
+On the unseen months 4 of 10 made money and together they lost **-$12,450** (1 contract each). With 3-15 trades each that is too few to judge one strategy, but it is a warning: these backtest PFs of 2-4 should not be expected live either.
+
+### Using the combos in TradingView
+
+1. Paste a file from `strategies/high_frequency/` into the Pine Editor and add it to a **5-minute NQ1! / ES1!** chart (MNQ1! / MES1! work too).
+2. **Volatility warm-up:** the ratio needs about 4 months of 5-minute history before it switches on, and setups with a vol rule do not trade until then. If your plan loads less, set **General > Regime: range source** to "Daily bars". It uses daily candles through `request.security` and gives very close results.
+3. With 4-6 trades a week, normal history already shows dozens of trades. Use Deep Backtesting (on plans that have it) to see all 5 years.
+4. **Each setup has its own settings group** (S1 ... S11) with an "Enable this setup" tick box and every setting: setup type, levels, direction, window, flatten time, stop, target, breakeven, limit offset, filters and its vol range.
+5. **General** holds the sessions, days of the week, date range, ATR / EMA / volatility lengths and "Max trades per day, all setups together".
+6. One position at a time. Setups are checked in order every bar, so if two signal on the same bar the lower number wins. A setup cannot enter while another one has a position or a working limit order.
+7. The results table adds trades per week and one line per setup (trades | net | PF). Untick "Table: show each setup's results" for a shorter table on mobile.
+
+### Data for the combos
+
+* **Window:** the last 5 years, 2021-12-01 to 2026-12-02. Trades per week = trades / (sessions with data / 5), so the skipped autumn sessions of 2022-2024 do not count as weeks.
+* **Dec 2021-Nov 2024:** the cleaned Databento data described above (most Sep-Nov sessions still skipped).
+* **Dec 2024-Dec 2026:** [Massive](https://massive.com) (formerly Polygon) futures API, 5-minute bars for each contract. The front month is the contract with the most volume each day; rolls are back-adjusted. Every session is included, autumn too. The Massive plan only goes back 2 years, which is why it starts in Dec 2024. The two sources are joined with a price offset measured on overlapping bars.
+* **Yahoo Finance** (NQ=F / ES=F) was checked as well. It only has the last 60 days of 5-minute data, so it was used only to cross-check Massive: on about 11,950 matching 5-minute bars (Oct-Dec 2026) the median close difference is 0, and the closes are within 1 tick on 82% of NQ bars and 98% of ES bars.
+* **Periods:** Dec 2021-Nov 2024 and Dec 2024-Apr 2026 (to 28 Apr) were used to choose the setups. 29 Apr-2 Dec 2026 was held back as unseen: its numbers were printed during the search but never used to choose or filter.
+
+**Files:** `results/high_frequency/summary.csv` (all stats), `yearly_net.csv`, `*_setups.csv` (per setup), `trades/*.csv` (every backtest trade, with its setup, to compare with TradingView's List of Trades), `registry.json` (exact settings), `frequency_vs_pf.csv`, `walkforward_combos.csv` and `recheck_original_10.csv`. The research code (Massive download, data splice, grids, combo search, Pine generator, sanity check) is in `research/hl_levels/` on the `claude-trader` branch.
+
+<!-- HF-SECTION-END -->
 
 Past results do not guarantee future results. These are research tools, not financial advice. Paper-trade them before using real money.
