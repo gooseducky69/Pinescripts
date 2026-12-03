@@ -26,7 +26,7 @@ Ten TradingView **strategies** built on the Key H/L Levels: overnight high/low (
 They were researched on 10 years of 5-minute NQ and ES futures data (April 2016 to April 2026).
 Every one made money and has a profit factor of at least 1.5 after commission and slippage. Candidates that failed that bar, or failed the robustness checks below, were thrown away.
 
-Each strategy has a **results table on the chart** for checking on mobile. It shows net P&L, profit factor, trades, win rate, average trade, average win and loss, max drawdown from the peak, max drawdown below $0 (both on closed and open equity), net / max DD, max consecutive losses, largest loss and open P&L.
+Each strategy has a **small results table** in the top-right corner of the chart, sized for a phone: W/L record, win %, max drawdown, trades per day (TPD), net points and net $. The full stats are in the tables below and in `results/`.
 **Every working part is an input**: setup type, which levels, direction, entry window, flatten time, days of week, sweep depth, buffers, limit offset and expiry, stop type and size, target type and R, breakeven, trailing, max bars, trend / VWAP / confluence filters and the volatility filter.
 
 ### Comparison
@@ -130,7 +130,7 @@ All the setups work much better when the market is moving more than usual. Each 
 The filter only lets trades through when the ratio is at or above the setting (1.0 or 1.1).
 Without it, most of these setups are roughly break-even.
 With it, they trade 6-11 times a year each, so the equity curves move in steps (2018, 2020, 2022 and 2025 were big years) and sit flat during quiet stretches.
-The current ratio is shown in the table header (`vol 1.12`). Set `Volatility regime: min ratio` to 0 to switch it off.
+Set `Volatility regime: min ratio` to 0 to switch it off.
 There is also a "Daily bars" option for the ratio. It uses daily candles through `request.security`, so it works even when TradingView loads only a little 5-minute history. Its results were very close to the intraday version.
 
 ### How robust is it?
@@ -168,7 +168,7 @@ Ideas that were tested and **rejected**:
 4. Commission ($2.50 per side per contract), 1 tick slippage and limit-fill rules are already set in `strategy()`. Contracts per trade is in the Properties tab.
 5. **History matters.** These strategies trade 6-11 times a year, and TradingView loads only a limited number of 5-minute bars on most plans. With a few months of bars the table may show only a handful of trades. To see the full history, use the Strategy Tester's Deep Backtesting (on plans that have it). The table always reports whatever history is loaded.
 6. TradingView's continuous contract jumps at each roll unless back-adjustment is turned on, if your plan offers it. The backtest data was back-adjusted, so leave adjustment on when you compare.
-7. The table sits top right by default. Position and text size are in the **Display** group. "Max DD below $0 (open eq)" also counts losses on the trade that is still open.
+7. The results table sits in the top-right corner in tiny text. **Max DD** is the largest drop from an equity high, on closed trades. **TPD** is trades per trading day, counted from the day of the first trade. **Net pts** adds up the points of every trade for 1 contract, from the fill prices, before commission. **Net $** includes commission. Position and text size are in the **Display** group.
 
 **Settings groups in each strategy:**
 1. **Setup**: setup type (Sweep & Reclaim / Breakout / Breakout + Retest / Fade), which levels (ON, PD, PW), direction, whether a level must be fresh, max trades per day.
@@ -290,7 +290,7 @@ To check the method itself, the same combo search was run again using **only Dec
 | NQ | 1.6 | 9 | 6.7 | 1.60 | 0.88 | 1.13 |
 | NQ | 1.8 | 12 | 7.4 | 1.86 | 0.95 | 1.16 |
 
-Combos picked on one period alone fell from PF 1.6-1.9 to **0.80-0.95** on the next period and 0.86-1.16 on the one after. So most of the backtest PF of a combo found this way comes from picking the best of many tries, not from a lasting edge. The published combos came from the same search but had to pass on **two** periods instead of one: combo PF 1.6+ (NQ) / 1.8+ (ES) in both Dec 2021-Nov 2024 and Dec 2024-Apr 2026, every setup PF 1.4+ (NQ) / 1.5+ (ES) on its own in both, and PF 1.0+ in each year 2022-2025. Unlike the one-period picks, their unseen PF stayed above 1 (1.34 and 1.20). But 7 months is a short test. **Expect live results well below the backtest PF.** Paper-trade first, and judge them on 2-3 months of live trades, not on the table.
+Combos picked on one period alone fell from PF 1.6-1.9 to **0.80-0.95** on the next period and 0.86-1.16 on the one after. So most of the backtest PF of a combo found this way comes from picking the best of many tries, not from a lasting edge. The published combos came from the same search but had to pass on **two** periods instead of one: combo PF 1.6+ (NQ) / 1.8+ (ES) in both Dec 2021-Nov 2024 and Dec 2024-Apr 2026, every setup PF 1.4+ (NQ) / 1.5+ (ES) on its own in both, and PF 1.0+ in each year 2022-2025. Unlike the one-period picks, their unseen PF stayed above 1 (1.34 and 1.20). But 7 months is a short test. **Expect live results well below the backtest PF.** Paper-trade first, and judge them on 2-3 months of live trades, not on the backtest numbers.
 
 ### Sanity check of the forward test
 
@@ -330,7 +330,7 @@ On the unseen months 4 of 10 made money and together they lost **-$12,450** (1 c
 4. **Each setup has its own settings group** (S1 ... S11) with an "Enable this setup" tick box and every setting: setup type, levels, direction, window, flatten time, stop, target, breakeven, limit offset, filters and its vol range.
 5. **General** holds the sessions, days of the week, date range, ATR / EMA / volatility lengths and "Max trades per day, all setups together".
 6. One position at a time. Setups are checked in order every bar, so if two signal on the same bar the lower number wins. A setup cannot enter while another one has a position or a working limit order.
-7. The results table adds trades per week and one line per setup (trades | net | PF). Untick "Table: show each setup's results" for a shorter table on mobile.
+7. The results table is the same small one as in the other strategies (W/L, win %, max DD, TPD, net pts, net $), in the top-right corner. Per-setup results are in `results/high_frequency/*_setups.csv`, and in the Strategy Tester's List of Trades each entry is named after its setup (S1 ... S11).
 
 ### Data for the combos
 

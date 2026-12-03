@@ -91,7 +91,7 @@ grpD    = "7) Display"
 showLv  = input.bool(true, "Plot key levels", group = grpD)
 showTbl = input.bool(true, "Show results table", group = grpD)
 tblPos  = input.string("Top Right", "Table position", options = ["Top Right", "Top Left", "Top Center", "Middle Right", "Middle Left", "Bottom Right", "Bottom Left", "Bottom Center"], group = grpD)
-tblTxt  = input.string("Small", "Table text size", options = ["Tiny", "Small", "Normal", "Large"], group = grpD)
+tblTxt  = input.string("Tiny", "Table text size", options = ["Tiny", "Small", "Normal", "Large"], group = grpD)
 
 // ═══════════════════════════ LEVELS (same logic as Key H/L Levels) ═══════════════════════════
 type Tracker
@@ -411,33 +411,24 @@ plot(strategy.position_size != 0 ? stopPx : na, "Stop", color = color.red, style
 plot(strategy.position_size != 0 ? tgtPx : na, "Target", color = color.lime, style = plot.style_linebr, linewidth = 1)
 
 // ═══════════════════════════ RESULTS TABLE ═══════════════════════════
-var float eqPeak  = 0.0
-var float ddPeak  = 0.0
-var float eqLow   = 0.0
-var float oPeak   = 0.0
-var float oDD     = 0.0
-var float oLow    = 0.0
-var int   cLoss   = 0
-var int   maxCL   = 0
-var float bigLoss = 0.0
-var int   seen    = 0
-var int   firstT  = na
-eq  = strategy.netprofit
-eqO = strategy.netprofit + strategy.openprofit
-eqPeak := math.max(eqPeak, eq)
-ddPeak := math.max(ddPeak, eqPeak - eq)
-eqLow  := math.min(eqLow, eq)
-oPeak  := math.max(oPeak, eqO)
-oDD    := math.max(oDD, oPeak - eqO)
-oLow   := math.min(oLow, eqO)
+// W/L record, win %, max drawdown from peak (closed trades), trades per day, net points, net $.
+// TPD counts trading days from the day of the first trade (so indicator warm-up days do not dilute it).
+// Net pts = sum of (exit - entry) per contract from the fill prices; commission is only in Net $.
+var float eqPeak = 0.0
+var float ddPeak = 0.0
+var float netPts = 0.0
+var int   seen   = 0
+var int   nDays  = 0
+var int   day0   = na
+if dateOK and (na(time_tradingday[1]) or time_tradingday != time_tradingday[1])
+    nDays += 1
+if na(day0) and (strategy.opentrades > 0 or strategy.closedtrades > 0)
+    day0 := nDays
+eqPeak := math.max(eqPeak, strategy.netprofit)
+ddPeak := math.max(ddPeak, eqPeak - strategy.netprofit)
 if strategy.closedtrades > seen
     for t = seen to strategy.closedtrades - 1
-        float pr = strategy.closedtrades.profit(t)
-        cLoss := pr < 0 ? cLoss + 1 : 0
-        maxCL := math.max(maxCL, cLoss)
-        bigLoss := math.min(bigLoss, pr)
-        if na(firstT)
-            firstT := strategy.closedtrades.entry_time(t)
+        netPts += (strategy.closedtrades.exit_price(t) - strategy.closedtrades.entry_price(t)) * math.sign(strategy.closedtrades.size(t))
     seen := strategy.closedtrades
 
 f_pos(string p) =>
@@ -452,56 +443,31 @@ f_pos(string p) =>
         => position.top_right
 f_size(string s) =>
     switch s
-        "Tiny"   => size.tiny
+        "Small"  => size.small
         "Normal" => size.normal
         "Large"  => size.large
-        => size.small
+        => size.tiny
 f_usd(float x) => (x < 0 ? "-$" : "$") + str.tostring(math.abs(x), "#,##0")
 
-var table tb = table.new(f_pos(tblPos), 2, 16, bgcolor = color.new(#131722, 10), border_color = color.new(#363A45, 0), border_width = 1, frame_color = color.new(#363A45, 0), frame_width = 1)
+var table tb = table.new(f_pos(tblPos), 2, 6, bgcolor = color.new(#131722, 15), frame_color = color.new(#363A45, 0), frame_width = 1, border_width = 0)
 if showTbl and barstate.islast
     sz  = f_size(tblTxt)
     nT  = strategy.closedtrades
-    gp  = strategy.grossprofit
-    gl  = strategy.grossloss
-    pf  = gl > 0 ? gp / gl : na
-    wr  = nT > 0 ? strategy.wintrades * 100.0 / nT : na
-    avg = nT > 0 ? strategy.netprofit / nT : na
-    aw  = strategy.wintrades > 0 ? gp / strategy.wintrades : na
-    al  = strategy.losstrades > 0 ? gl / strategy.losstrades : na
-    yrs = na(firstT) ? na : (time - firstT) / (365.25 * 86400000.0)
-    col = strategy.netprofit >= 0 ? #26A69A : #EF5350
-    txt = color.new(color.white, 0)
-    hdr = color.new(#2A2E39, 0)
-    table.cell(tb, 0, 0, "NQ PM Breakout | " + syminfo.ticker, text_color = txt, text_size = sz, bgcolor = hdr)
-    table.cell(tb, 1, 0, timeframe.period + "m  vol " + (na(vrUse) ? "-" : str.tostring(vrUse, "0.00")), text_color = txt, text_size = sz, bgcolor = hdr)
-    table.cell(tb, 0, 1, "Net P&L", text_color = txt, text_size = sz, text_halign = text.align_left)
-    table.cell(tb, 1, 1, f_usd(strategy.netprofit), text_color = col, text_size = sz)
-    table.cell(tb, 0, 2, "Profit factor", text_color = txt, text_size = sz, text_halign = text.align_left)
-    table.cell(tb, 1, 2, na(pf) ? "-" : str.tostring(pf, "0.00"), text_color = na(pf) ? txt : pf >= 1.5 ? #26A69A : pf >= 1 ? #FFB74D : #EF5350, text_size = sz)
-    table.cell(tb, 0, 3, "Trades", text_color = txt, text_size = sz, text_halign = text.align_left)
-    table.cell(tb, 1, 3, str.tostring(nT) + (na(yrs) or yrs <= 0 ? "" : "  (" + str.tostring(nT / yrs, "0") + "/yr)"), text_color = txt, text_size = sz)
-    table.cell(tb, 0, 4, "Win rate", text_color = txt, text_size = sz, text_halign = text.align_left)
-    table.cell(tb, 1, 4, na(wr) ? "-" : str.tostring(wr, "0.0") + "%", text_color = txt, text_size = sz)
-    table.cell(tb, 0, 5, "Avg trade", text_color = txt, text_size = sz, text_halign = text.align_left)
-    table.cell(tb, 1, 5, na(avg) ? "-" : f_usd(avg), text_color = txt, text_size = sz)
-    table.cell(tb, 0, 6, "Avg win / loss", text_color = txt, text_size = sz, text_halign = text.align_left)
-    table.cell(tb, 1, 6, (na(aw) ? "-" : f_usd(aw)) + " / " + (na(al) ? "-" : f_usd(al)), text_color = txt, text_size = sz)
-    table.cell(tb, 0, 7, "Max DD from peak", text_color = txt, text_size = sz, text_halign = text.align_left)
-    table.cell(tb, 1, 7, f_usd(-ddPeak), text_color = #EF5350, text_size = sz)
-    table.cell(tb, 0, 8, "Max DD from peak (open eq)", text_color = txt, text_size = sz, text_halign = text.align_left)
-    table.cell(tb, 1, 8, f_usd(-oDD), text_color = #EF5350, text_size = sz)
-    table.cell(tb, 0, 9, "Max DD below $0", text_color = txt, text_size = sz, text_halign = text.align_left)
-    table.cell(tb, 1, 9, eqLow < 0 ? f_usd(eqLow) : "never below 0", text_color = eqLow < 0 ? #EF5350 : #26A69A, text_size = sz)
-    table.cell(tb, 0, 10, "Max DD below $0 (open eq)", text_color = txt, text_size = sz, text_halign = text.align_left)
-    table.cell(tb, 1, 10, oLow < 0 ? f_usd(oLow) : "never below 0", text_color = oLow < 0 ? #EF5350 : #26A69A, text_size = sz)
-    table.cell(tb, 0, 11, "Net / Max DD", text_color = txt, text_size = sz, text_halign = text.align_left)
-    table.cell(tb, 1, 11, ddPeak > 0 ? str.tostring(strategy.netprofit / ddPeak, "0.00") : "-", text_color = txt, text_size = sz)
-    table.cell(tb, 0, 12, "Max consecutive losses", text_color = txt, text_size = sz, text_halign = text.align_left)
-    table.cell(tb, 1, 12, str.tostring(maxCL), text_color = txt, text_size = sz)
-    table.cell(tb, 0, 13, "Largest loss", text_color = txt, text_size = sz, text_halign = text.align_left)
-    table.cell(tb, 1, 13, f_usd(bigLoss), text_color = txt, text_size = sz)
-    table.cell(tb, 0, 14, "Open P&L", text_color = txt, text_size = sz, text_halign = text.align_left)
-    table.cell(tb, 1, 14, f_usd(strategy.openprofit), text_color = txt, text_size = sz)
-    table.cell(tb, 0, 15, "Since", text_color = txt, text_size = sz, text_halign = text.align_left)
-    table.cell(tb, 1, 15, na(firstT) ? "-" : str.format_time(firstT, "yyyy-MM-dd", tz), text_color = txt, text_size = sz)
+    nd  = na(day0) ? 0 : nDays - day0 + 1
+    lbl = color.new(color.white, 35)
+    txt = color.white
+    net = strategy.netprofit
+    nc  = net >= 0 ? #26A69A : #EF5350
+    pc  = netPts >= 0 ? #26A69A : #EF5350
+    table.cell(tb, 0, 0, "W/L", text_color = lbl, text_size = sz, text_halign = text.align_left)
+    table.cell(tb, 1, 0, str.tostring(strategy.wintrades) + "-" + str.tostring(strategy.losstrades), text_color = txt, text_size = sz, text_halign = text.align_right)
+    table.cell(tb, 0, 1, "Win %", text_color = lbl, text_size = sz, text_halign = text.align_left)
+    table.cell(tb, 1, 1, nT > 0 ? str.tostring(strategy.wintrades * 100.0 / nT, "0.0") + "%" : "-", text_color = txt, text_size = sz, text_halign = text.align_right)
+    table.cell(tb, 0, 2, "Max DD", text_color = lbl, text_size = sz, text_halign = text.align_left)
+    table.cell(tb, 1, 2, f_usd(-ddPeak), text_color = #EF5350, text_size = sz, text_halign = text.align_right)
+    table.cell(tb, 0, 3, "TPD", text_color = lbl, text_size = sz, text_halign = text.align_left)
+    table.cell(tb, 1, 3, nd > 0 ? str.tostring(nT * 1.0 / nd, "0.00") : "-", text_color = txt, text_size = sz, text_halign = text.align_right)
+    table.cell(tb, 0, 4, "Net pts", text_color = lbl, text_size = sz, text_halign = text.align_left)
+    table.cell(tb, 1, 4, str.tostring(netPts, "#,##0.##"), text_color = pc, text_size = sz, text_halign = text.align_right)
+    table.cell(tb, 0, 5, "Net $", text_color = lbl, text_size = sz, text_halign = text.align_left)
+    table.cell(tb, 1, 5, f_usd(net), text_color = nc, text_size = sz, text_halign = text.align_right)
