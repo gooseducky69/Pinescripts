@@ -1,0 +1,497 @@
+//@version=6
+indicator("FVG + QQE + VWAP Confluence (15m gap / 5m entry)", shorttitle = "FVG·QQE·VWAP", overlay = false, max_boxes_count = 500, max_labels_count = 500, max_lines_count = 100)
+
+// What this shows
+//   Price chart : 15m fair value gaps (boxes), ETH VWAP, the gap that is "armed",
+//                 entry triangles, and stop / target lines of the paper trade.
+//   This pane   : 15m QQE. White = RSI MA, orange = trailing line, both shifted by -50
+//                 so 0 is the RSI 50 line. The fill and the columns show the distance
+//                 between the two lines: bright and growing = trend getting stronger,
+//                 faded = lines closing in, yellow = about to cross.
+//   Table       : paper-trade record (wins, losses, points, $) and live status.
+//
+// Signal (same rules as the strategy version)
+//   1. A 15m fair value gap is confirmed when its 3rd candle closes.
+//   2. The next pullback candle on the chart timeframe (built for 5m) arms the entry:
+//      first RED close for a bull gap -> long, first GREEN close for a bear gap -> short.
+//   3. At that close, the confluence you pick must pass (default: QQE and VWAP agree).
+//   Stop  : gap edge or VWAP, whichever is closer to entry (changeable).
+//   Target: 1R (changeable).
+//
+// Nothing here repaints: 15m values come from the last CLOSED 15m bar, and all
+// decisions are made on closed chart bars.
+
+// ─── Inputs: higher timeframe ───────────────────────────────────────────────
+grpH = "Gap / QQE timeframe"
+htf  = input.timeframe("15", "Timeframe", group = grpH, tooltip = "The fair value gap and the QQE are both read from this timeframe. Put the chart on 5m for entries.")
+
+// ─── Inputs: QQE ────────────────────────────────────────────────────────────
+grpQ      = "QQE"
+qqeSrc    = input.source(close, "Source", group = grpQ)
+rsiLen    = input.int(5, "RSI length", minval = 1, group = grpQ)
+rsiSF     = input.int(25, "RSI smoothing factor (SF)", minval = 1, group = grpQ)
+qqeFac    = input.float(4.238, "QQE factor", minval = 0.1, step = 0.1, group = grpQ)
+qqeMode   = input.string("RSI MA vs trailing line", "Trend means", options = ["RSI MA vs trailing line", "RSI MA vs 50", "Both must agree"], group = grpQ)
+nearX     = input.float(2.0, "'Near cross' when lines are within (RSI pts)", minval = 0, step = 0.1, group = grpQ)
+showHist  = input.bool(true, "Show distance columns", group = grpQ)
+histScale = input.float(2.0, "Distance columns scale", minval = 0.1, step = 0.5, group = grpQ)
+bullCol   = input.color(#26A69A, "Bull", inline = "qc", group = grpQ)
+bearCol   = input.color(#EF5350, "Bear", inline = "qc", group = grpQ)
+nearCol   = input.color(#FFEB3B, "Near cross", inline = "qc", group = grpQ)
+
+// ─── Inputs: fair value gaps ────────────────────────────────────────────────
+grpF       = "Fair value gaps"
+minGapPts  = input.float(0.0, "Minimum gap size (points)", minval = 0, step = 0.25, group = grpF)
+showGaps   = input.bool(true, "Draw gaps on price chart", group = grpF)
+maxGaps    = input.int(20, "Max gaps drawn", minval = 1, maxval = 200, group = grpF)
+keepFilled = input.bool(true, "Keep filled gaps (faded)", group = grpF)
+bullGapCol = input.color(color.new(#26A69A, 80), "Bull gap", inline = "gc", group = grpF)
+bearGapCol = input.color(color.new(#EF5350, 80), "Bear gap", inline = "gc", group = grpF)
+
+// ─── Inputs: VWAP ───────────────────────────────────────────────────────────
+grpV      = "VWAP"
+vwapEth   = input.bool(true, "Force ETH VWAP (resets 18:00 New York)", group = grpV, tooltip = "On: VWAP is built from the full Globex session even if your chart is set to RTH. Off: VWAP uses your chart's session.")
+vwapSrc   = input.source(hlc3, "Source", group = grpV)
+showVwap  = input.bool(true, "Plot VWAP on price chart", group = grpV)
+vwapCol   = input.color(#E040FB, "Colour", group = grpV)
+
+// ─── Inputs: entry rules ────────────────────────────────────────────────────
+grpE      = "Entry rules"
+dirMode   = input.string("Both", "Direction", options = ["Both", "Long only", "Short only"], group = grpE)
+confMode  = input.string("All 3 (FVG + QQE + VWAP)", "Confluence required", options = ["All 3 (FVG + QQE + VWAP)", "FVG + QQE", "FVG + VWAP", "FVG + QQE or VWAP (2 of 3)", "FVG only"], group = grpE)
+qqeWhen   = input.string("At entry", "QQE must agree", options = ["At entry", "At gap confirm", "Either"], group = grpE, tooltip = "At entry: QQE (last closed 15m bar) must point the trade's way when the pullback candle closes. At gap confirm: it must point that way on the 15m bar that completed the gap. Either: one of the two.")
+firstOnly = input.bool(true, "Only the FIRST pullback candle counts", group = grpE, tooltip = "On: if the first red (long) / green (short) candle after the gap fails a filter, the setup is dropped. Off: keep waiting for the next pullback candle that passes.")
+maxWait   = input.int(12, "Setup expires after N chart bars (0 = never)", minval = 0, group = grpE)
+cancelThr = input.bool(true, "Cancel setup if a candle closes through the gap", group = grpE)
+maxPerDay = input.int(0, "Max trades per day (0 = no limit)", minval = 0, group = grpE)
+startTime = input.time(timestamp("01 Jan 2024 00:00 +0000"), "Count trades from", group = grpE)
+
+// ─── Inputs: stop / target ──────────────────────────────────────────────────
+grpR     = "Stop / target"
+stopMode = input.string("Nearest of gap / VWAP", "Stop at", options = ["Nearest of gap / VWAP", "Farthest of gap / VWAP", "Gap edge only", "VWAP only"], group = grpR, tooltip = "Long: bottom of the gap or VWAP. Short: top of the gap or VWAP. 'Nearest' = whichever price would hit first.")
+bufTicks = input.int(0, "Stop buffer (ticks)", minval = 0, group = grpR)
+rr       = input.float(1.0, "Target (R multiple)", minval = 0.1, step = 0.25, group = grpR)
+minRisk  = input.float(0.0, "Skip if risk below (points, 0 = off)", minval = 0, step = 0.25, group = grpR)
+maxRisk  = input.float(0.0, "Skip if risk above (points, 0 = off)", minval = 0, step = 0.25, group = grpR)
+
+// ─── Inputs: time windows ───────────────────────────────────────────────────
+grpT     = "Time windows (entries only inside)"
+tz       = input.string("America/New_York", "Timezone", group = grpT)
+useWin   = input.bool(true, "Restrict entries to windows", group = grpT)
+w1On     = input.bool(true, "", inline = "w1", group = grpT)
+w1       = input.session("0930-1130", "Window 1", inline = "w1", group = grpT)
+w2On     = input.bool(true, "", inline = "w2", group = grpT)
+w2       = input.session("1330-1545", "Window 2", inline = "w2", group = grpT)
+w3On     = input.bool(false, "", inline = "w3", group = grpT)
+w3       = input.session("0300-0600", "Window 3", inline = "w3", group = grpT)
+flatOn   = input.bool(true, "", inline = "fl", group = grpT)
+flatSess = input.session("1555-1600", "Flatten open trade at", inline = "fl", group = grpT)
+flatOut  = input.bool(false, "Also flatten when outside all windows", group = grpT)
+
+// ─── Inputs: paper trading & table ──────────────────────────────────────────
+grpS      = "Stats table"
+showTbl   = input.bool(true, "Show table", group = grpS)
+tblPosIn  = input.string("Top right", "Position", options = ["Top right", "Top left", "Bottom right", "Bottom left", "Middle right"], group = grpS)
+tblSizeIn = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal", "Large"], group = grpS)
+tblFull   = input.string("Full", "Rows", options = ["Full", "Compact"], group = grpS) == "Full"
+qty       = input.int(1, "Contracts (for $)", minval = 1, group = grpS)
+commSide  = input.float(0.62, "Commission per contract per side ($)", minval = 0, step = 0.01, group = grpS)
+showRes   = input.bool(true, "Show trade result labels", group = grpS)
+
+// ─── Types ──────────────────────────────────────────────────────────────────
+type Gap
+    int   dir
+    float top
+    float bot
+    box   bx
+    bool  live = true
+
+type Stats
+    int   trades    = 0
+    int   wins      = 0
+    int   losses    = 0
+    float pts       = 0.0
+    float winPts    = 0.0
+    float lossPts   = 0.0
+    float usd       = 0.0
+    float grossWin  = 0.0
+    float grossLoss = 0.0
+    float peak      = 0.0
+    float maxDD     = 0.0
+    int   streak    = 0
+    int   maxStreak = 0
+
+method addTrade(Stats s, float pts, float usd) =>
+    s.trades := s.trades + 1
+    s.pts    := s.pts + pts
+    s.usd    := s.usd + usd
+    if pts > 0
+        s.wins   := s.wins + 1
+        s.winPts := s.winPts + pts
+        s.streak := 0
+    else if pts < 0
+        s.losses    := s.losses + 1
+        s.lossPts   := s.lossPts + pts
+        s.streak    := s.streak + 1
+        s.maxStreak := math.max(s.maxStreak, s.streak)
+    if usd > 0
+        s.grossWin := s.grossWin + usd
+    else
+        s.grossLoss := s.grossLoss + usd
+    s.peak  := math.max(s.peak, s.pts)
+    s.maxDD := math.min(s.maxDD, s.pts - s.peak)
+    s
+
+// ─── Helpers ────────────────────────────────────────────────────────────────
+inSess(string s) => not na(time(timeframe.period, s, tz))
+
+fmtP(float x) => str.tostring(x, format.mintick)
+fmtS(float x) => (x > 0 ? "+" : "") + str.tostring(x, "#,##0.00")
+fmtUsd(float x) => (x < 0 ? "-$" : "+$") + str.tostring(math.abs(x), "#,##0.00")
+
+// QQE + the three candles of a possible gap, all from CLOSED higher-timeframe bars.
+// Index [1] = the bar that just closed (gap candle 3), [3] = gap candle 1.
+f_htf(float src, int len, int sf, float fac) =>
+    int   wp        = len * 2 - 1
+    float rsi       = ta.rsi(src, len)
+    float rsiMa     = ta.ema(rsi, sf)
+    float atrRsi    = math.abs(rsiMa[1] - rsiMa)
+    float maAtrRsi  = ta.ema(atrRsi, wp)
+    float dar       = ta.ema(maAtrRsi, wp) * fac
+    float longBand  = 0.0
+    float shortBand = 0.0
+    int   trend     = 0
+    float newLong   = rsiMa - dar
+    float newShort  = rsiMa + dar
+    longBand  := rsiMa[1] > longBand[1] and rsiMa > longBand[1] ? math.max(longBand[1], newLong) : newLong
+    shortBand := rsiMa[1] < shortBand[1] and rsiMa < shortBand[1] ? math.min(shortBand[1], newShort) : newShort
+    bool upX = ta.cross(rsiMa, shortBand[1])
+    bool dnX = ta.cross(longBand[1], rsiMa)
+    trend := upX ? 1 : dnX ? -1 : nz(trend[1], 1)
+    float tl = trend == 1 ? longBand : shortBand
+    [rsiMa[1], tl[1], high[1], low[1], high[3], low[3], time[3], time[1]]
+
+f_vwap(float src) => ta.vwap(src, timeframe.change("D"))
+
+// Stop for a trade: gap edge, VWAP, or the nearer / farther of the two.
+// Only levels on the losing side of entry are valid; returns na if none are.
+f_stop(int dir, float gTop, float gBot, float vw, float entry, float buf, string mode) =>
+    float gapS  = dir == 1 ? gBot - buf : gTop + buf
+    float vwS   = na(vw) ? na : dir == 1 ? vw - buf : vw + buf
+    bool  gapOk = dir == 1 ? gapS < entry : gapS > entry
+    bool  vwOk  = not na(vwS) and (dir == 1 ? vwS < entry : vwS > entry)
+    float s = na
+    if mode == "Gap edge only"
+        s := gapOk ? gapS : na
+    else if mode == "VWAP only"
+        s := vwOk ? vwS : na
+    else
+        bool nearest = mode == "Nearest of gap / VWAP"
+        if gapOk and vwOk
+            float hi = math.max(gapS, vwS)
+            float lo = math.min(gapS, vwS)
+            s := dir == 1 ? (nearest ? hi : lo) : (nearest ? lo : hi)
+        else if gapOk
+            s := gapS
+        else if vwOk
+            s := vwS
+    na(s) ? na : math.round_to_mintick(s)
+
+// ─── Data ───────────────────────────────────────────────────────────────────
+[hRsiMa, hTL, hH1, hL1, hH3, hL3, hT3, hT1] = request.security(syminfo.tickerid, htf, f_htf(qqeSrc, rsiLen, rsiSF, qqeFac), lookahead = barmerge.lookahead_on)
+
+float vwapE = request.security(ticker.modify(syminfo.tickerid, session.extended), timeframe.period, f_vwap(vwapSrc))
+float vwapC = f_vwap(vwapSrc)
+float vwapLine = vwapEth ? vwapE : vwapC
+
+string htfLbl = timeframe.in_seconds(htf) < 3600 ? str.tostring(math.round(timeframe.in_seconds(htf) / 60)) + "m" : htf
+
+// A new higher-timeframe bar has just closed (first chart bar after it).
+bool newHtf = not na(hT1) and hT1 != nz(hT1[1])
+
+// Gaps: bull = candle 3 low above candle 1 high; bear = candle 3 high below candle 1 low.
+bool  bullGap = newHtf and hL1 > hH3 and (hL1 - hH3) >= minGapPts
+bool  bearGap = newHtf and hH1 < hL3 and (hL3 - hH1) >= minGapPts
+float gTop    = bullGap ? hL1 : bearGap ? hL3 : na
+float gBot    = bullGap ? hH3 : bearGap ? hH1 : na
+
+// QQE state
+float spread = hRsiMa - hTL
+int   dirTL  = spread > 0 ? 1 : spread < 0 ? -1 : 0
+int   dir50  = hRsiMa > 50 ? 1 : hRsiMa < 50 ? -1 : 0
+int   qqeDir = qqeMode == "RSI MA vs trailing line" ? dirTL : qqeMode == "RSI MA vs 50" ? dir50 : (dirTL == dir50 ? dirTL : 0)
+
+var float prevSpread = na
+var float lastSpread = na
+var int   xAgo       = na   // higher-timeframe bars since the last RSI MA / trailing line cross
+var int   xDir       = 0
+bool crossEvt = false
+if newHtf and not na(spread)
+    prevSpread := lastSpread
+    lastSpread := spread
+    if not na(prevSpread) and math.sign(spread) != math.sign(prevSpread)
+        xAgo     := 0
+        xDir     := spread > 0 ? 1 : -1
+        crossEvt := true
+    else if not na(xAgo)
+        xAgo := xAgo + 1
+
+bool widening  = not na(prevSpread) and math.abs(lastSpread) > math.abs(prevSpread)
+bool nearCross = not na(spread) and math.abs(spread) <= nearX
+bool justX     = not na(xAgo) and xAgo == 0
+
+// Time windows
+bool w1In     = inSess(w1) and w1On
+bool w2In     = inSess(w2) and w2On
+bool w3In     = inSess(w3) and w3On
+bool anyWinOn = w1On or w2On or w3On
+bool inAnyWin = w1In or w2In or w3In
+bool flatNow  = (flatOn and inSess(flatSess)) or (flatOut and useWin and anyWinOn and not inAnyWin)
+bool winOk    = (not useWin or not anyWinOn or inAnyWin) and not (flatOn and inSess(flatSess))
+
+bool newDay = timeframe.change("D")
+
+// ─── State ──────────────────────────────────────────────────────────────────
+var array<Gap> gaps = array.new<Gap>()
+
+var int   sDir      = 0      // armed setup: 1 bull gap, -1 bear gap, 0 none
+var float sTop      = na
+var float sBot      = na
+var int   sBar      = na
+var int   sQqeAtGap = 0
+
+var int   pDir   = 0         // paper position: 1 long, -1 short, 0 flat
+var float pEntry = na
+var float pStop  = na
+var float pTgt   = na
+var int   pBar   = na
+
+var Stats stAll     = Stats.new()
+var Stats stDay     = Stats.new()
+var int   dayEntries = 0
+var string lastMsg  = "—"
+
+bool longSig  = false
+bool shortSig = false
+float sigStop = na
+float sigTgt  = na
+
+// Realtime preview of a gap before the chart bar closes (removed on each tick, redrawn when confirmed).
+if showGaps and (bullGap or bearGap) and not barstate.isconfirmed
+    box.new(hT3, gTop, time, gBot, xloc = xloc.bar_time, bgcolor = bullGap ? bullGapCol : bearGapCol, border_color = na, force_overlay = true)
+
+if barstate.isconfirmed
+    if newDay
+        stDay      := Stats.new()
+        dayEntries := 0
+
+    // 1) Manage the open paper trade (fills modelled like TradingView's broker emulator).
+    if pDir != 0 and bar_index > pBar
+        float xPx = na
+        bool openThruS = pDir == 1 ? open <= pStop : open >= pStop
+        bool openThruT = pDir == 1 ? open >= pTgt : open <= pTgt
+        bool hitS      = pDir == 1 ? low <= pStop : high >= pStop
+        bool hitT      = pDir == 1 ? high >= pTgt : low <= pTgt
+        if openThruS
+            xPx := open
+        else if openThruT
+            xPx := open
+        else if hitS and hitT
+            bool highFirst = (high - open) <= (open - low)
+            xPx := pDir == 1 ? (highFirst ? pTgt : pStop) : (highFirst ? pStop : pTgt)
+        else if hitS
+            xPx := pStop
+        else if hitT
+            xPx := pTgt
+        else if flatNow
+            xPx := close
+        if not na(xPx)
+            float pts = (xPx - pEntry) * pDir
+            float usd = pts * syminfo.pointvalue * qty - 2 * commSide * qty
+            stAll.addTrade(pts, usd)
+            stDay.addTrade(pts, usd)
+            if showRes
+                label.new(bar_index, pDir == 1 ? high : low, fmtS(pts), style = pDir == 1 ? label.style_label_down : label.style_label_up, color = pts > 0 ? color.new(bullCol, 20) : pts < 0 ? color.new(bearCol, 20) : color.new(color.gray, 20), textcolor = color.white, size = size.small, force_overlay = true)
+            lastMsg := "Closed " + (pDir == 1 ? "long " : "short ") + fmtS(pts) + " pts"
+            pDir    := 0
+
+    // 2) New confirmed gap: draw it and arm it.
+    if bullGap or bearGap
+        int d = bullGap ? 1 : -1
+        if showGaps
+            box b = box.new(hT3, gTop, time, gBot, xloc = xloc.bar_time, bgcolor = d == 1 ? bullGapCol : bearGapCol, border_color = na, text = htfLbl + " FVG", text_size = size.tiny, text_color = color.new(color.white, 50), text_halign = text.align_right, force_overlay = true)
+            gaps.push(Gap.new(d, gTop, gBot, b))
+            if gaps.size() > maxGaps
+                Gap old = gaps.shift()
+                old.bx.delete()
+        bool dirAllowed = dirMode == "Both" or (dirMode == "Long only" and d == 1) or (dirMode == "Short only" and d == -1)
+        if dirAllowed
+            sDir      := d
+            sTop      := gTop
+            sBot      := gBot
+            sBar      := bar_index
+            sQqeAtGap := qqeDir
+            lastMsg   := (d == 1 ? "Bull" : "Bear") + " gap armed"
+
+    // 3) Extend live gaps; stop extending once price trades through the far side.
+    for g in gaps
+        if g.live
+            g.bx.set_right(time)
+            bool filled = g.dir == 1 ? low <= g.bot : high >= g.top
+            if filled
+                g.live := false
+                if keepFilled
+                    g.bx.set_bgcolor(color.new(g.dir == 1 ? bullGapCol : bearGapCol, 93))
+                    g.bx.set_text("")
+                else
+                    g.bx.delete()
+
+    // 4) Armed setup: cancel, expire, or look for the pullback candle.
+    if sDir != 0
+        int  waited  = bar_index - sBar
+        bool through = sDir == 1 ? close < sBot : close > sTop
+        if cancelThr and through
+            lastMsg := "Setup cancelled: closed through gap"
+            sDir    := 0
+        else if maxWait > 0 and waited >= maxWait
+            lastMsg := "Setup expired"
+            sDir    := 0
+        else if pDir == 0
+            bool pull = sDir == 1 ? close < open : close > open
+            if pull
+                bool  qqeNow = qqeDir == sDir
+                bool  qqeGap = sQqeAtGap == sDir
+                bool  qqeOk  = qqeWhen == "At entry" ? qqeNow : qqeWhen == "At gap confirm" ? qqeGap : (qqeNow or qqeGap)
+                bool  vwapOk = not na(vwapLine) and (sDir == 1 ? close > vwapLine : close < vwapLine)
+                bool  confOk = switch confMode
+                    "All 3 (FVG + QQE + VWAP)"   => qqeOk and vwapOk
+                    "FVG + QQE"                  => qqeOk
+                    "FVG + VWAP"                 => vwapOk
+                    "FVG + QQE or VWAP (2 of 3)" => qqeOk or vwapOk
+                    => true
+                float stp    = f_stop(sDir, sTop, sBot, vwapLine, close, bufTicks * syminfo.mintick, stopMode)
+                float risk   = na(stp) ? na : math.abs(close - stp)
+                bool  riskOk = not na(risk) and risk > 0 and (minRisk == 0 or risk >= minRisk) and (maxRisk == 0 or risk <= maxRisk)
+                bool  dayOk  = maxPerDay == 0 or dayEntries < maxPerDay
+                bool  dateOk = time >= startTime
+                if confOk and winOk and dayOk and dateOk and riskOk
+                    pDir       := sDir
+                    pEntry     := close
+                    pStop      := stp
+                    pTgt       := math.round_to_mintick(close + sDir * risk * rr)
+                    pBar       := bar_index
+                    dayEntries := dayEntries + 1
+                    longSig    := sDir == 1
+                    shortSig   := sDir == -1
+                    sigStop    := pStop
+                    sigTgt     := pTgt
+                    lastMsg    := (sDir == 1 ? "LONG " : "SHORT ") + fmtP(close) + " · risk " + str.tostring(risk, "#.##")
+                    sDir       := 0
+                else
+                    string why = not confOk ? "QQE " + (qqeOk ? "✓" : "✗") + " VWAP " + (vwapOk ? "✓" : "✗") : not winOk ? "outside window" : not dayOk ? "max trades today" : not dateOk ? "before start date" : na(stp) ? "no valid stop" : "risk " + str.tostring(risk, "#.##") + " out of range"
+                    lastMsg := "Skipped " + (sDir == 1 ? "long" : "short") + ": " + why
+                    if firstOnly
+                        sDir := 0
+
+// ─── Pane: QQE ──────────────────────────────────────────────────────────────
+float absSp   = math.abs(spread)
+float spMax   = math.max(nz(ta.highest(absSp, 500), 1.0), 0.01)
+color trendC  = spread > 0 ? bullCol : bearCol
+color fillC   = nearCross ? color.new(nearCol, 55) : color.from_gradient(absSp, 0, spMax, color.new(trendC, 88), color.new(trendC, 35))
+color histC   = nearCross ? nearCol : widening ? trendC : color.new(trendC, 60)
+
+plot(showHist ? spread * histScale : na, "Distance (scaled)", color = histC, style = plot.style_columns)
+hline(0, "RSI 50", color = color.new(color.gray, 50), linestyle = hline.style_dotted)
+pRsi = plot(hRsiMa - 50, "QQE RSI MA", color = color.white, linewidth = 2)
+pTl  = plot(hTL - 50, "QQE trailing line", color = #FF9800, linewidth = 1)
+fill(pRsi, pTl, color = fillC, title = "Distance fill")
+bgcolor(crossEvt ? color.new(xDir == 1 ? bullCol : bearCol, 75) : na, title = "QQE cross")
+
+// ─── Price chart ────────────────────────────────────────────────────────────
+plot(showVwap ? vwapLine : na, "VWAP", color = vwapCol, linewidth = 2, force_overlay = true)
+plot(sDir != 0 ? sTop : na, "Armed gap top", color = color.new(color.white, 30), style = plot.style_linebr, force_overlay = true)
+plot(sDir != 0 ? sBot : na, "Armed gap bottom", color = color.new(color.white, 30), style = plot.style_linebr, force_overlay = true)
+plot(pDir != 0 ? pStop : na, "Stop", color = bearCol, style = plot.style_linebr, linewidth = 2, force_overlay = true)
+plot(pDir != 0 ? pTgt : na, "Target", color = bullCol, style = plot.style_linebr, linewidth = 2, force_overlay = true)
+plot(pDir != 0 ? pEntry : na, "Entry", color = color.new(color.gray, 20), style = plot.style_linebr, force_overlay = true)
+plotshape(longSig, "Long entry", shape.triangleup, location.belowbar, bullCol, size = size.small, force_overlay = true)
+plotshape(shortSig, "Short entry", shape.triangledown, location.abovebar, bearCol, size = size.small, force_overlay = true)
+
+// ─── Alerts ─────────────────────────────────────────────────────────────────
+alertcondition(longSig, "Long entry", "FVG·QQE·VWAP long entry on {{ticker}} at {{close}}")
+alertcondition(shortSig, "Short entry", "FVG·QQE·VWAP short entry on {{ticker}} at {{close}}")
+alertcondition(bullGap, "Bull FVG confirmed", "Bull fair value gap confirmed on {{ticker}}")
+alertcondition(bearGap, "Bear FVG confirmed", "Bear fair value gap confirmed on {{ticker}}")
+alertcondition(crossEvt and xDir == 1, "QQE crossed up", "QQE crossed up on {{ticker}}")
+alertcondition(crossEvt and xDir == -1, "QQE crossed down", "QQE crossed down on {{ticker}}")
+if longSig or shortSig
+    alert((longSig ? "LONG " : "SHORT ") + syminfo.ticker + " @ " + fmtP(close) + " | SL " + fmtP(sigStop) + " | TP " + fmtP(sigTgt), alert.freq_once_per_bar_close)
+
+// ─── Table ──────────────────────────────────────────────────────────────────
+tblPos = switch tblPosIn
+    "Top left"     => position.top_left
+    "Bottom right" => position.bottom_right
+    "Bottom left"  => position.bottom_left
+    "Middle right" => position.middle_right
+    => position.top_right
+tblSz = switch tblSizeIn
+    "Tiny"   => size.tiny
+    "Normal" => size.normal
+    "Large"  => size.large
+    => size.small
+
+color TBL_BG  = color.new(#131722, 10)
+color TBL_KEY = color.new(color.white, 40)
+color TBL_VAL = color.white
+
+f_row(table t, int r, string k, string v, color vc, sz) =>
+    t.cell(0, r, k, text_color = TBL_KEY, text_size = sz, text_halign = text.align_left, bgcolor = TBL_BG)
+    t.cell(1, r, v, text_color = vc, text_size = sz, text_halign = text.align_right, bgcolor = TBL_BG)
+    r + 1
+
+f_pnlCol(float x) => x > 0 ? bullCol : x < 0 ? bearCol : TBL_VAL
+
+var table tbl = table.new(tblPos, 2, 20, bgcolor = TBL_BG, border_width = 0, frame_color = color.new(color.gray, 60), frame_width = 1)
+
+if showTbl and barstate.islast
+    tbl.clear(0, 0, 1, 19)
+    int r = 0
+    string tfWarn = timeframe.in_seconds() > timeframe.in_seconds(htf) ? " ⚠ chart > " + htfLbl : timeframe.period != "5" ? " (built for 5m)" : ""
+    r := f_row(tbl, r, "FVG·QQE·VWAP", syminfo.ticker + " " + timeframe.period + tfWarn, TBL_VAL, tblSz)
+
+    float winPct = stAll.trades > 0 ? 100.0 * stAll.wins / stAll.trades : 0.0
+    r := f_row(tbl, r, "Record W-L", str.tostring(stAll.wins) + "-" + str.tostring(stAll.losses) + " (" + str.tostring(winPct, "0.0") + "%)", TBL_VAL, tblSz)
+    if tblFull
+        r := f_row(tbl, r, "Trades", str.tostring(stAll.trades), TBL_VAL, tblSz)
+    r := f_row(tbl, r, "Net points", fmtS(stAll.pts), f_pnlCol(stAll.pts), tblSz)
+    r := f_row(tbl, r, "Net $ (" + str.tostring(qty) + " ct)", fmtUsd(stAll.usd), f_pnlCol(stAll.usd), tblSz)
+    if tblFull
+        string avgW = stAll.wins > 0 ? fmtS(stAll.winPts / stAll.wins) : "—"
+        string avgL = stAll.losses > 0 ? fmtS(stAll.lossPts / stAll.losses) : "—"
+        r := f_row(tbl, r, "Avg win / loss", avgW + " / " + avgL, TBL_VAL, tblSz)
+        string pf = stAll.grossLoss < 0 ? str.tostring(stAll.grossWin / -stAll.grossLoss, "0.00") : stAll.grossWin > 0 ? "∞" : "—"
+        r := f_row(tbl, r, "Profit factor", pf, TBL_VAL, tblSz)
+        r := f_row(tbl, r, "Max drawdown", fmtS(stAll.maxDD) + " pts", stAll.maxDD < 0 ? bearCol : TBL_VAL, tblSz)
+        r := f_row(tbl, r, "Worst losing run", str.tostring(stAll.maxStreak), TBL_VAL, tblSz)
+    r := f_row(tbl, r, "Today", str.tostring(stDay.wins) + "W " + str.tostring(stDay.losses) + "L · " + fmtS(stDay.pts) + " pts", f_pnlCol(stDay.pts), tblSz)
+
+    string posTxt = pDir == 0 ? "FLAT" : (pDir == 1 ? "LONG @ " : "SHORT @ ") + fmtP(pEntry) + " (" + fmtS((close - pEntry) * pDir) + ")"
+    r := f_row(tbl, r, "Position", posTxt, pDir == 0 ? TBL_VAL : f_pnlCol((close - pEntry) * pDir), tblSz)
+    if pDir != 0
+        r := f_row(tbl, r, "Stop / target", fmtP(pStop) + " / " + fmtP(pTgt), TBL_VAL, tblSz)
+
+    string setTxt = sDir == 0 ? "none" : (sDir == 1 ? "BULL gap · wait red" : "BEAR gap · wait green") + (maxWait > 0 ? " (" + str.tostring(bar_index - sBar) + "/" + str.tostring(maxWait) + ")" : "")
+    r := f_row(tbl, r, "Setup", setTxt, sDir == 1 ? bullCol : sDir == -1 ? bearCol : TBL_VAL, tblSz)
+
+    string qArrow = qqeDir == 1 ? "▲ BULL" : qqeDir == -1 ? "▼ BEAR" : "— MIXED"
+    string qState = justX ? "JUST CROSSED" : nearCross ? "NEAR CROSS" : widening ? "widening" : "narrowing"
+    r := f_row(tbl, r, "QQE " + htfLbl, qArrow + " · " + qState + " · " + str.tostring(spread, "0.00"), nearCross or justX ? nearCol : qqeDir == 1 ? bullCol : qqeDir == -1 ? bearCol : TBL_VAL, tblSz)
+    if tblFull
+        string xTxt = na(xAgo) ? "—" : (xDir == 1 ? "▲ up " : "▼ down ") + str.tostring(xAgo) + " bar" + (xAgo == 1 ? "" : "s") + " ago"
+        r := f_row(tbl, r, "Last QQE cross", xTxt, TBL_VAL, tblSz)
+
+    float vDist = close - vwapLine
+    r := f_row(tbl, r, "VWAP", na(vwapLine) ? "—" : (vDist >= 0 ? "Above · " : "Below · ") + fmtS(vDist), vDist >= 0 ? bullCol : bearCol, tblSz)
+    if tblFull
+        r := f_row(tbl, r, "Window", not useWin or not anyWinOn ? "always" : winOk ? "OPEN" : "closed", winOk ? bullCol : TBL_KEY, tblSz)
+        r := f_row(tbl, r, "Last event", lastMsg, TBL_VAL, tblSz)
