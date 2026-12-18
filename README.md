@@ -29,7 +29,7 @@ Built for MNQ / NQ. Put the chart on **5m**. The gap and the QQE are read from *
    - **ETH VWAP** (resets 18:00 New York): price must be above VWAP for a long, or below it for a short.
 4. **Stop** at the gap edge (the bottom of a bull gap, the top of a bear gap) or at VWAP, whichever is closer to entry. **Target** is 1R.
 
-Everything above can be changed in the settings. That includes 2-of-3 confluence, when QQE is checked, whether only the first pullback candle counts, setup expiry, stop choice and buffer, R multiple, min/max risk, max trades per day, three entry time windows and a flatten time.
+Everything above can be changed in the settings. That includes 2-of-3 confluence, when QQE is checked, whether only the first pullback candle counts, setup expiry, stop choice and buffer, R multiple, min/max risk, max trades per day, and optional entry time windows and a flatten time. Time windows and the flatten time are off by default, so the scripts trade around the clock until you set them.
 
 **Indicator** (`fvg-qqe-vwap-indicator.pine`): the gaps, VWAP, entries and stop/target lines go on the price chart. The QQE gets its own pane: the white line is the RSI MA and the orange line is the trailing line, both shifted so 0 = RSI 50. The fill and columns show the distance between the two lines. They are bright when the distance is growing, faded when the lines are closing in, and yellow when a cross is near. The table in the pane tracks a paper-trade record (W-L, win %, points, $, profit factor, drawdown, today), plus the live position, setup, QQE and VWAP status. Alerts are included.
 

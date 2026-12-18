@@ -79,14 +79,14 @@ maxRisk  = input.float(0.0, "Skip if risk above (points, 0 = off)", minval = 0, 
 // ─── Inputs: time windows ───────────────────────────────────────────────────
 grpT     = "Time windows (entries only inside)"
 tz       = input.string("America/New_York", "Timezone", group = grpT)
-useWin   = input.bool(true, "Restrict entries to windows", group = grpT)
+useWin   = input.bool(false, "Restrict entries to windows", group = grpT)
 w1On     = input.bool(true, "", inline = "w1", group = grpT)
 w1       = input.session("0930-1130", "Window 1", inline = "w1", group = grpT)
 w2On     = input.bool(true, "", inline = "w2", group = grpT)
 w2       = input.session("1330-1545", "Window 2", inline = "w2", group = grpT)
 w3On     = input.bool(false, "", inline = "w3", group = grpT)
 w3       = input.session("0300-0600", "Window 3", inline = "w3", group = grpT)
-flatOn   = input.bool(true, "", inline = "fl", group = grpT)
+flatOn   = input.bool(false, "", inline = "fl", group = grpT)
 flatSess = input.session("1555-1600", "Flatten open trade at", inline = "fl", group = grpT)
 flatOut  = input.bool(false, "Also flatten when outside all windows", group = grpT)
 
