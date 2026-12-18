@@ -5,7 +5,8 @@ strategy("FVG + QQE + VWAP Strategy (15m gap / 5m entry)", shorttitle = "FVG·QQ
 // so the Strategy Tester shows the full report. Built for MNQ on a 5m chart.
 //
 // Rules
-//   1. A 15m fair value gap is confirmed when its 3rd candle closes.
+//   1. A 15m fair value gap is confirmed when its 3rd candle closes
+//      (or, with "Early gap" on, as soon as the gapping 2nd candle closes).
 //   2. After that, the first pullback candle on the chart (built for 5m) is the trigger:
 //      first RED close for a bull gap -> long, first GREEN close for a bear gap -> short.
 //      The order fills at that candle's close.
@@ -40,6 +41,7 @@ grpF       = "Fair value gaps"
 minGapPts  = input.float(0.0, "Minimum gap size (points)", minval = 0, step = 0.25, group = grpF)
 showGaps   = input.bool(true, "Draw gaps on price chart", group = grpF)
 maxGaps    = input.int(20, "Max gaps drawn", minval = 1, maxval = 200, group = grpF)
+earlyGap   = input.bool(false, "Early gap: valid when the gapping candle closes", group = grpF, tooltip = "Off: a gap needs 3 closed candles (3rd candle's low above the 1st candle's high for a bull gap). On: the gap is valid as soon as the gapping (2nd) candle closes beyond the 1st candle. Bull: 2nd candle closes above the 1st candle's high; the gap runs from that high up to the 2nd candle's close. Bear: mirrored. Price trading back through the 1st candle's high / low fills it, as usual.")
 keepFilled = input.bool(true, "Keep filled gaps (faded)", group = grpF)
 bullGapCol = input.color(color.new(#26A69A, 80), "Bull gap", inline = "gc", group = grpF)
 bearGapCol = input.color(color.new(#EF5350, 80), "Bear gap", inline = "gc", group = grpF)
@@ -145,6 +147,7 @@ fmtUsd(float x) => (x < 0 ? "-$" : "+$") + str.tostring(math.abs(x), "#,##0.00")
 
 // QQE + the three candles of a possible gap, all from CLOSED higher-timeframe bars.
 // Index [1] = the bar that just closed (gap candle 3), [3] = gap candle 1.
+// Early mode uses [1] = gapping candle (its close) and [2] = the candle before it.
 f_htf(float src, int len, int sf, float fac) =>
     int   wp        = len * 2 - 1
     float rsi       = ta.rsi(src, len)
@@ -163,7 +166,7 @@ f_htf(float src, int len, int sf, float fac) =>
     bool dnX = ta.cross(longBand[1], rsiMa)
     trend := upX ? 1 : dnX ? -1 : nz(trend[1], 1)
     float tl = trend == 1 ? longBand : shortBand
-    [rsiMa[1], tl[1], high[1], low[1], high[3], low[3], time[3], time[1]]
+    [rsiMa[1], tl[1], high[1], low[1], high[3], low[3], time[3], time[1], close[1], high[2], low[2], time[2]]
 
 f_vwap(float src) => ta.vwap(src, timeframe.change("D"))
 
@@ -192,7 +195,7 @@ f_stop(int dir, float gTop, float gBot, float vw, float entry, float buf, string
     na(s) ? na : math.round_to_mintick(s)
 
 // ─── Data ───────────────────────────────────────────────────────────────────
-[hRsiMa, hTL, hH1, hL1, hH3, hL3, hT3, hT1] = request.security(syminfo.tickerid, htf, f_htf(qqeSrc, rsiLen, rsiSF, qqeFac), lookahead = barmerge.lookahead_on)
+[hRsiMa, hTL, hH1, hL1, hH3, hL3, hT3, hT1, hC1, hH2, hL2, hT2] = request.security(syminfo.tickerid, htf, f_htf(qqeSrc, rsiLen, rsiSF, qqeFac), lookahead = barmerge.lookahead_on)
 
 float vwapE = request.security(ticker.modify(syminfo.tickerid, session.extended), timeframe.period, f_vwap(vwapSrc))
 float vwapC = f_vwap(vwapSrc)
@@ -203,11 +206,13 @@ string htfLbl = timeframe.in_seconds(htf) < 3600 ? str.tostring(math.round(timef
 // A new higher-timeframe bar has just closed (first chart bar after it).
 bool newHtf = not na(hT1) and hT1 != nz(hT1[1])
 
-// Gaps: bull = candle 3 low above candle 1 high; bear = candle 3 high below candle 1 low.
-bool  bullGap = newHtf and hL1 > hH3 and (hL1 - hH3) >= minGapPts
-bool  bearGap = newHtf and hH1 < hL3 and (hL3 - hH1) >= minGapPts
-float gTop    = bullGap ? hL1 : bearGap ? hL3 : na
-float gBot    = bullGap ? hH3 : bearGap ? hH1 : na
+// Gaps (normal): bull = candle 3 low above candle 1 high; bear = candle 3 high below candle 1 low.
+// Gaps (early):  bull = gapping candle closes above the prior candle's high; bear = closes below its low.
+bool  bullGap = newHtf and (earlyGap ? hC1 > hH2 and (hC1 - hH2) >= minGapPts : hL1 > hH3 and (hL1 - hH3) >= minGapPts)
+bool  bearGap = newHtf and (earlyGap ? hC1 < hL2 and (hL2 - hC1) >= minGapPts : hH1 < hL3 and (hL3 - hH1) >= minGapPts)
+float gTop    = bullGap ? (earlyGap ? hC1 : hL1) : bearGap ? (earlyGap ? hL2 : hL3) : na
+float gBot    = bullGap ? (earlyGap ? hH2 : hH3) : bearGap ? (earlyGap ? hC1 : hH1) : na
+int   gLeft   = earlyGap ? hT2 : hT3   // time of the gap's first candle (left edge of the box)
 
 // QQE state
 float spread = hRsiMa - hTL
@@ -272,7 +277,7 @@ float sigTgt   = na
 
 // Realtime preview of a gap before the chart bar closes (removed on each tick, redrawn when confirmed).
 if showGaps and (bullGap or bearGap) and not barstate.isconfirmed
-    box.new(hT3, gTop, time, gBot, xloc = xloc.bar_time, bgcolor = bullGap ? bullGapCol : bearGapCol, border_color = na)
+    box.new(gLeft, gTop, time, gBot, xloc = xloc.bar_time, bgcolor = bullGap ? bullGapCol : bearGapCol, border_color = na)
 
 if barstate.isconfirmed
     if newDay
@@ -306,7 +311,7 @@ if barstate.isconfirmed
     if bullGap or bearGap
         int d = bullGap ? 1 : -1
         if showGaps
-            box b = box.new(hT3, gTop, time, gBot, xloc = xloc.bar_time, bgcolor = d == 1 ? bullGapCol : bearGapCol, border_color = na, text = htfLbl + " FVG", text_size = size.tiny, text_color = color.new(color.white, 50), text_halign = text.align_right)
+            box b = box.new(gLeft, gTop, time, gBot, xloc = xloc.bar_time, bgcolor = d == 1 ? bullGapCol : bearGapCol, border_color = na, text = htfLbl + (earlyGap ? " FVG (early)" : " FVG"), text_size = size.tiny, text_color = color.new(color.white, 50), text_halign = text.align_right)
             gaps.push(Gap.new(d, gTop, gBot, b))
             if gaps.size() > maxGaps
                 Gap old = gaps.shift()

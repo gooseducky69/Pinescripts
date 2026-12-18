@@ -22,7 +22,7 @@ Built for MNQ / NQ. Put the chart on **5m**. The gap and the QQE are read from *
 
 **Rules (both files use the same rules):**
 
-1. **15m fair value gap.** A bull gap is when the 3rd candle's low is above the 1st candle's high. A bear gap is when the 3rd candle's high is below the 1st candle's low. The gap counts only once the 3rd 15m candle has closed.
+1. **15m fair value gap.** A bull gap is when the 3rd candle's low is above the 1st candle's high. A bear gap is when the 3rd candle's high is below the 1st candle's low. The gap counts only once the 3rd 15m candle has closed. With the **Early gap** setting on, the gap counts as soon as the gapping (2nd) candle closes beyond the 1st candle: for a bull gap, it must close above the 1st candle's high, and the gap runs from that high up to the 2nd candle's close. Bear gaps are the mirror image.
 2. **Trigger.** After the gap, the first 5m pullback candle is the entry, filled at its close. For a bull gap that is the first red candle (long). For a bear gap it is the first green candle (short).
 3. **Confluence**, checked when the trigger candle closes (default: all 3):
    - **QQE (15m, RSI 5, SF 25, source close):** the RSI MA must be on the trade's side of the trailing line.
